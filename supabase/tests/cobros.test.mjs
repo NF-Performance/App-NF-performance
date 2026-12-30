@@ -28,6 +28,7 @@ const ana = await alta('Ana', oro), luis = await alta('Luis', plata), eva = awai
 const tipoBono = (await uno(`insert into bono_types (name, scope, uses, price) values ('Bono 5', $1, 5, 150) returning id`, [masaje])).id;
 const bonoViejo = (await uno(`insert into user_bonos (user_id, name, scope, total, remaining, price, paid) values ($1, 'Viejo', 'entreno', 5, 5, 40, true) returning id`, [ana])).id;
 await aplicar(db, '009_cobros.sql');
+await aplicar(db, '010_online.sql'); // las reglas de cobro no cambian con el servicio online
 await hoy('2027-01-10');
 
 test('lo cobrado antes queda como pagado, sin inventar forma ni fecha', async () => {
@@ -105,7 +106,7 @@ test('cobrar, corregir conservando la fecha y deshacer', async () => {
   const r = await uno('select amount::float, method, paid_at from monthly_fees where id = $1', [f]);
   assert.deepEqual([r.amount, r.method, r.paid_at.toISOString()], [50, 'efectivo', '2027-01-12T09:00:00.000Z']);
   await assert.rejects(rpc(admin, 'admin_void_fee', { p_fee: f, p_void: true }), /cobrada/);
-  await assert.rejects(rpc(admin, 'admin_set_payment', { p_kind: 'cuota', p_id: f, p_method: 'bizum' }), /tarjeta o efectivo/);
+  await assert.rejects(rpc(admin, 'admin_set_payment', { p_kind: 'cuota', p_id: f, p_method: 'bizum' }), /forma de pago tiene que ser/);
   await assert.rejects(rpc(admin, 'admin_set_payment', { p_kind: 'cuota', p_id: f, p_method: 'tarjeta', p_amount: -1 }), /importe/);
   await rpc(admin, 'admin_undo_payment', { p_kind: 'cuota', p_id: f });
   assert.deepEqual((await uno('select status, method, paid_at from monthly_fees where id = $1', [f])), { status: 'pendiente', method: null, paid_at: null });
