@@ -1297,7 +1297,7 @@ async function chargeDone(f, work, msg) {
 
 const ACTIONS = {
   ...ONLINE_ACTIONS, ...ONLINE_ADMIN_ACTIONS,
-  logout: async () => { if (!await leaveEditor() || !await leaveQueue()) return; closeModal(); await sb.auth.signOut(); },
+  logout: async () => { if (!await leaveEditor() || !await leaveQueue()) return; closeModal(); await signOutHere(); },
   more: () => modalMore(),
   'book-day': d => { ui.bookDay = d.d; render(); },
   'auth-view': d => { ui.auth = d.v; render(); },

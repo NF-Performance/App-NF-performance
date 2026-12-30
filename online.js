@@ -113,7 +113,11 @@ function persist() {
 /** Al salir de la cuenta: fuera la copia. Lo que falte por enviar se queda para cuando vuelva a entrar. */
 function forgetSaved() {
   clearTimeout(O.timer); ui.offline = false;
-  if (O.uid) disk.del(`nf-online:${O.uid}`);
+  if (O.uid) {
+    disk.del(`nf-online:${O.uid}`);
+    for (const k of Object.keys(O.draft.v)) if (k.endsWith('.discomfort')) delete O.draft.v[k];   // salud: ni a medio escribir
+    saveDraft();
+  }
   disk.del(LAST_KEY);
   Object.assign(O, { uid: null, heads: [], full: {}, hist: [], id: null, loaded: false, stuck: false });
 }
@@ -214,7 +218,10 @@ async function comeBack() {
   } catch (e) {
     if (!isNet(e)) console.error(e);
     O.stuck = true; clearTimeout(O.timer); O.timer = setTimeout(comeBack, 30000); paintSync();
-  } finally { O.coming = false; }
+  } finally {
+    O.coming = false;
+    if (ui.offline && authUser) { clearTimeout(O.timer); O.timer = setTimeout(comeBack, 20000); }   // aún con la copia: se vuelve a probar
+  }
 }
 /** Sin cobertura al abrir la app: se entra con la copia del móvil. Devuelve false si no hay copia. */
 function openSaved() {
@@ -226,6 +233,12 @@ function openSaved() {
   own(); render();
   O.timer = setTimeout(comeBack, 15000);
   return true;
+}
+/** Cerrar la sesión también sin cobertura: signOut() necesita al servidor y, si no contesta, deja la cuenta abierta en el móvil. */
+async function signOutHere() {
+  const late = new Promise(ok => setTimeout(() => ok({ error: true }), 8000));
+  const { error } = navigator.onLine ? await Promise.race([sb.auth.signOut(), late]).catch(() => ({ error: true })) : { error: true };
+  if (error) await sb.auth._removeSession();   // privada, pero la librería está fijada en vendor/ (2.49.4); avisa con SIGNED_OUT
 }
 /** Antes de salir de la cuenta: intentar enviar lo pendiente y, si no se puede, avisar. */
 async function leaveQueue() {

@@ -82,7 +82,7 @@ Cada cliente puede ser **solo del centro** (como siempre), **solo online** o **l
 - **Ejercicios**: vienen 163 ejercicios y 9 plantillas de semana **sin revisar**. Un entreno no se puede publicar hasta que alguien del centro dé por buenos sus ejercicios. Cada ejercicio admite un vídeo de YouTube.
 - **Cliente**: ve su entreno de hoy, el calendario y cómo se hace cada ejercicio; anota series, comentarios y esfuerzo.
 - **Sin conexión**: el entreno se abre y se anota igualmente. Las anotaciones se guardan en ese móvil y se envían solas al volver la conexión. El resto de la app necesita internet.
-- **Lesiones y molestias** (datos de salud): solo si el cliente da permiso. Puede retirarlo cuando quiera y entonces se borran. No se guardan en el móvil.
+- **Lesiones y molestias** (datos de salud): solo si el cliente da permiso. Puede retirarlo cuando quiera y entonces se borran. Las lesiones de la ficha no se guardan en el móvil; las molestias que escriba en un entreno sí, con el resto del entreno, hasta que cierre sesión (o hasta enviarse, si salió sin conexión) o retire el permiso.
 - Pasar a **solo online** exige que no le queden reservas ni citas en el centro.
 
 **Al actualizar el servidor:** aplicar `010_online.sql` y `011_catalogo.sql`, en ese orden, **antes** de publicar la web.
