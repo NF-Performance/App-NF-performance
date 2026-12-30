@@ -528,3 +528,12 @@ h1 small.eyebrow { display: block; margin-bottom: .3rem; }
 @media (max-width: 760px) { #toast { bottom: calc(96px + env(safe-area-inset-bottom)); } } /* por encima de la barra de menú */
 .paychoice { grid-template-columns: 1fr 1fr; }
 .paychoice > :nth-child(3) { grid-column: 1 / -1; } /* «Transferencia/Bizum» no cabe en un tercio */
+
+/* La insignia «Powered by Netlify» (plan gratuito) se queda fija abajo a la derecha y tapaba el menú del móvil: lo subimos por encima.
+   Si Netlify deja de ponerla, nada de esto se aplica. */
+body:has(#nl-badge-frame) main { padding-bottom: 84px; }
+@media (max-width: 760px) {
+  body:has(#nl-badge-frame) .bottom-nav { bottom: calc(66px + env(safe-area-inset-bottom)); }
+  body:has(#nl-badge-frame) main { padding-bottom: calc(170px + env(safe-area-inset-bottom)); }
+  body:has(#nl-badge-frame) #toast { bottom: calc(150px + env(safe-area-inset-bottom)); }
+}
