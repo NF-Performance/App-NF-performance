@@ -37,16 +37,17 @@ Prueba primero con claves `sk_test_` y la tarjeta 4242 4242 4242 4242. **Las dev
 ## Qué hace
 
 ### Administración
-En el móvil: barra inferior **Panel · Horario · Clientes · Citas · Más** (*Más* abre Monitores, Bonos, Noticias, Ajustes y Mi cuenta).
+En el móvil: barra inferior **Panel · Horario · Clientes · Citas · Más** (*Más* abre Caja, Monitores, Bonos, Noticias, Ajustes y Mi cuenta).
 
 | Sección | Qué permite |
 |---|---|
 | **Panel** | Las sesiones y citas de hoy, lo pendiente de cobro y los primeros pasos si falta configurar algo. |
 | **Horario** | La semana con todas las sesiones. Al pulsar una se cambian el monitor, las plazas y la hora, se marca como **Gratuita** o **Cerrada**, y se apunta o se quita a clientes (con la lista de espera visible). También hay sesiones puntuales y un **horario semanal fijo**. |
-| **Usuarios** | Alta con email y contraseña inicial, plan, **horas fijas**, baja, cambio de contraseña o email, y venta de bonos. |
+| **Clientes** | Quién ha pagado la cuota del mes y cómo (tarjeta o efectivo), quién está sin cobrar, y botón **Cobrar**. Alta con email y contraseña inicial, plan, **horas fijas**, baja, cambio de contraseña o email, y venta de bonos. |
 | **Monitores** | Nombre, especialidad y **foto**, que aparece en cada clase. |
 | **Citas** | Quiromasaje y presoterapia: próximas, pendientes de cobro y pasadas. |
 | **Bonos** | Tipos de bono y bonos vendidos, con su estado de pago. |
+| **Caja** | Lo cobrado cada mes con tarjeta y en efectivo (cuotas, bonos y citas), lo pendiente y descarga para Excel. |
 | **Noticias** | El mural, con imagen opcional y noticias fijadas. |
 | **Ajustes** | Horario del centro, antelación para cancelar, planes, servicios y precios, y la activación del pago online. |
 
@@ -61,6 +62,17 @@ En el móvil, el menú es una barra inferior con cinco botones: **Inicio · Rese
 - **Avisos dentro de la app** (la campanita): recordatorio 24 h antes, plaza conseguida desde la lista de espera, sesión cancelada o cerrada, cambio de horario, bono nuevo y pago recibido.
 - **Comprar bonos** y **pagar citas** online (si está activado).
 - **Cambiar su contraseña**: en el móvil, en *Perfil* (barra inferior); en el ordenador, en *Mi cuenta* (su nombre arriba a la derecha).
+
+## Cobros
+Se cobra **en el centro**, con tarjeta o en efectivo; la app solo lo registra.
+- **Cuota por mes natural.** El precio de cada plan se pone en *Ajustes → Planes*. El día 1 se crea sola la cuota de cada cliente activo, como «No cobrado». Un precio nuevo se aplica desde el mes siguiente.
+- **La primera vez** que se pone precio a un plan se crea la cuota del mes en curso. Para empezar en un mes concreto, hay que poner los precios a partir del día 1.
+- **Alta a mitad de mes**: cuota entera; el importe se puede cambiar al cobrar. **Cambio de plan**: la cuota sin cobrar pasa al plan nuevo; la cobrada no cambia. **Baja o sin plan**: no se crean más y la deuda se mantiene hasta cobrarla o anularla.
+- Deber una cuota **no impide reservar**. El recordatorio de pago solo se envía si administración lo pulsa, y como mucho una vez al día.
+- El cliente ve su propia cuota en *Perfil* (móvil) o en *Mi cuenta* (ordenador), pero no los precios de los planes.
+- La caja cuenta cada cobro en el mes en que se cobró. Los cobros de bonos y citas anteriores a esta función no tienen fecha y no aparecen.
+
+**Al actualizar el servidor:** aplicar `009_cobros.sql` **antes** de publicar la web; la web nueva no arranca sin esas tablas. La web anterior sí funciona con la base nueva.
 
 ## Instalar la app (móvil y PC)
 La app se puede instalar como una «app web» (PWA), sin pasar por la App Store ni Google Play:
@@ -83,9 +95,16 @@ index.html, styles.css, app.js   interfaz
 config.js                        dirección y clave pública de Supabase
 vendor/supabase-2.49.4.js        librería de Supabase (incluida para no depender de un CDN)
 supabase/migrations/             base de datos, reglas, seguridad, tareas periódicas y pagos
+supabase/tests/                  pruebas de los cobros (no tocan la base real)
 supabase/functions/              admin-users (cuentas), create-checkout y stripe-webhook (Stripe)
 ```
 Cada 30 minutos una tarea del servidor genera las próximas 3 semanas de sesiones (con las horas fijas ya reservadas) y crea los recordatorios.
+
+### Pruebas
+Usan PGlite (un Postgres dentro de Node), instalado en una carpeta fuera del repositorio con `npm i @electric-sql/pglite`:
+```
+PGLITE=<carpeta>/node_modules/@electric-sql/pglite/dist/index.js node supabase/tests/cobros.test.mjs
+```
 
 ## Limitaciones conocidas
 - **Recordatorios solo dentro de la app**: si el cliente no abre la app, no se entera. No hay email, WhatsApp ni notificaciones push al móvil.

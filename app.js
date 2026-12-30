@@ -30,6 +30,12 @@ const money = n => Number(n || 0).toLocaleString('es-ES', { style: 'currency', c
 const initials = name => String(name || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
 const num = (v, def = 0) => { const n = Number(v); return Number.isFinite(n) ? n : def; };
 const camel = s => s.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+const METHODS = { tarjeta: 'Tarjeta', efectivo: 'Efectivo' };
+const monthOf = s => `${s.slice(0, 7)}-01`;
+const addMonths = (s, n) => { const d = fromISO(monthOf(s)); d.setMonth(d.getMonth() + n); return toISO(d); };
+const monthName = s => fromISO(s).toLocaleDateString('es-ES', { month: 'long' });
+const fmtMonth = s => `${monthName(s)} de ${s.slice(0, 4)}`;
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 const cam = row => Object.fromEntries(Object.entries(row).map(([k, v]) => [camel(k), v]));
 
 /* =========================================================================
@@ -65,10 +71,12 @@ let S = {
   settings: { centerName: 'NF Performance', openHour: 7, closeHour: 22, openDays: [1, 2, 3, 4, 5, 6], cancelHours: 2, onlinePayments: false },
   plans: [], services: [], monitors: [], templates: [], bonoTypes: [], news: [], generatedWeeks: [], sessions: [],
   bookings: [], userBonos: [], appointments: [], busy: [], users: [], waitlist: [], notifications: [],
+  fees: [], feeHistory: [], prices: [], cash: [],
 };
 const ui = {
   view: null, week: mondayOf(todayISO()), svcId: null, svcDate: todayISO(), personalDate: todayISO(),
   apptFilter: 'proximas', auth: 'login', hasAdmin: true, ready: false, noAccess: false, bookDay: null,
+  feeFilter: 'todos', userSearch: '', cashMonth: monthOf(todayISO()),
 };
 
 /* Móvil: menú en una barra inferior (más cómodo con una mano). Ordenador: pestañas arriba. */
@@ -94,6 +102,7 @@ const ICONS = {
   phone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M12 8v6M9.5 11.5 12 14l2.5-2.5"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
   coach: '<circle cx="10" cy="8" r="4"/><path d="M3 21a7 7 0 0 1 14 0"/><path d="m16 11 2 2 4-4"/>',
+  cash: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/>',
   chevron: '<path d="m9 18 6-6-6-6"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
   arrow: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
@@ -108,7 +117,7 @@ async function refresh() {
   const weeks = [mondayOf(today), ui.week, mondayOf(ui.personalDate)].sort();
   const from = addDays(weeks[0], -28), to = addDays(weeks[weeks.length - 1], 13);
   const q = p => p.then(must);
-  const [settings, plans, services, monitors, templates, bonoTypes, news, gw, sessions, bookings, userBonos, appts, busy, profiles, fixed, waitlist, notifs] = await Promise.all([
+  const [settings, plans, services, monitors, templates, bonoTypes, news, gw, sessions, bookings, userBonos, appts, busy, profiles, fixed, waitlist, notifs, fees, prices, cash] = await Promise.all([
     q(sb.from('settings').select('*').eq('id', 1).single()),
     q(sb.from('plans').select('*').order('sort').order('name')),
     q(sb.from('services').select('*').order('name')),
@@ -126,6 +135,9 @@ async function refresh() {
     q(sb.from('fixed_slots').select('*').order('weekday').order('time')),
     q(sb.from('waitlist').select('*').order('created_at')),
     q(sb.from('notifications').select('*').order('created_at', { ascending: false }).limit(30)),
+    q(sb.from('monthly_fees').select('*').or(`status.eq.pendiente,month.gte.${addMonths(today, -1)}`).order('month')),
+    q(sb.from('plan_prices').select('*')),
+    q(sb.rpc('admin_cash', { p_month: ui.cashMonth })),   // vacío si no es administración
   ]);
   S.settings = cam(settings);
   S.plans = plans.map(cam); S.services = services.map(cam); S.monitors = monitors.map(cam);
@@ -138,6 +150,7 @@ async function refresh() {
   const fx = fixed.map(cam);
   S.users = profiles.map(p => ({ ...cam(p), fixedSlots: fx.filter(f => f.userId === p.id) }));
   S.waitlist = waitlist.map(cam); S.notifications = notifs.map(cam);
+  S.fees = fees.map(cam); S.prices = prices.map(cam); S.cash = cash.map(cam);
 }
 
 /** Asegura que existen en el servidor las sesiones de las semanas que se van a ver. */
@@ -191,6 +204,18 @@ const confirmedOf = s => S.bookings.filter(b => b.sessionId === s.id && b.status
 const scopeLabel = scope => scope === 'entreno' ? 'Sesiones de entreno' : (serviceOf(scope)?.name || 'Servicio eliminado');
 const weeklyLabel = p => !p ? 'Sin plan' : (p.weekly == null ? 'Ilimitado' : `${p.weekly} sesiones/semana`);
 const unread = () => S.notifications.filter(n => !n.readAt).length;
+
+const priceOf = planId => S.prices.find(p => p.planId === planId)?.monthly;
+const pendingFees = userId => S.fees.filter(f => f.userId === userId && f.status === 'pendiente');   // de la más antigua a la más nueva
+const currentFee = userId => S.fees.find(f => f.userId === userId && f.month === monthOf(todayISO()));
+/** Todo lo que falta por cobrar: cuotas, bonos y citas. */
+function pendingTotals() {
+  const sum = (list, k) => list.reduce((t, x) => t + num(x[k]), 0);
+  const fees = sum(S.fees.filter(f => f.status === 'pendiente'), 'amount');
+  const bonos = sum(S.userBonos.filter(b => !b.paid), 'price');
+  const appts = sum(S.appointments.filter(a => a.status === 'confirmada' && !a.paid && !a.userBonoId), 'price');
+  return { fees, bonos, appts, total: fees + bonos + appts };
+}
 
 function weekUsed(userId, monday) {
   const end = addDays(monday, 6);
@@ -428,7 +453,7 @@ function renderNoAccess() {
  * VISTAS
  * ========================================================================= */
 const NAV_ADMIN = [['admin-home', 'Panel'], ['admin-schedule', 'Horario'], ['admin-users', 'Clientes'], ['admin-monitors', 'Monitores'],
-  ['admin-appointments', 'Citas'], ['admin-bonos', 'Bonos'], ['admin-news', 'Noticias'], ['admin-settings', 'Ajustes']];
+  ['admin-appointments', 'Citas'], ['admin-bonos', 'Bonos'], ['admin-cash', 'Caja'], ['admin-news', 'Noticias'], ['admin-settings', 'Ajustes']];
 function navClient() {
   const nav = [['home', 'Inicio'], ['book', 'Reservar'], ['services', 'Citas'], ['mine', 'Mi agenda']];
   if (planOf(me())?.individual) nav.push(['personal', 'Entreno personal']);
@@ -441,7 +466,7 @@ const BAR_CLIENT = [['home', 'Inicio', 'home'], ['book', 'Reservar', 'book'], ['
 const BAR_ADMIN = [['admin-home', 'Panel', 'panel'], ['admin-schedule', 'Horario', 'cal'], ['admin-users', 'Clientes', 'users'], ['admin-appointments', 'Citas', 'leaf'], ['more', 'Más', 'dots']];
 // Botón de la barra que se ilumina en cada pantalla
 const BAR_OWNER = { personal: 'profile', bonos: 'profile', news: 'profile', 'admin-template': 'admin-schedule',
-  'admin-monitors': 'more', 'admin-bonos': 'more', 'admin-news': 'more', 'admin-settings': 'more' };
+  'admin-monitors': 'more', 'admin-bonos': 'more', 'admin-cash': 'more', 'admin-news': 'more', 'admin-settings': 'more' };
 function bottomBar(admin) {
   const cur = BAR_OWNER[ui.view] || ui.view;
   return `<nav class="bottom-nav" aria-label="Menú principal">${(admin ? BAR_ADMIN : BAR_CLIENT).map(([id, label, ic]) =>
@@ -451,7 +476,7 @@ function bottomBar(admin) {
 function backLink() {
   if (!isMobile()) return '';
   if (['bonos', 'news', 'personal'].includes(ui.view)) return `<button class="back" data-act="nav" data-view="profile">${icon('back')}Perfil</button>`;
-  if (['admin-monitors', 'admin-bonos', 'admin-news', 'admin-settings'].includes(ui.view)) return `<button class="back" data-act="more">${icon('back')}Más secciones</button>`;
+  if (['admin-monitors', 'admin-bonos', 'admin-cash', 'admin-news', 'admin-settings'].includes(ui.view)) return `<button class="back" data-act="more">${icon('back')}Más secciones</button>`;
   return '';
 }
 /** Campanita de avisos dentro de la pantalla (en el móvil no hay cabecera). */
@@ -625,6 +650,7 @@ const VIEWS = {
     const active = S.userBonos.filter(b => b.userId === u.id && b.remaining > 0 && (!b.expiresAt || b.expiresAt >= todayISO()));
     const row = (attrs, ic, label, extra = '') => `<li><button class="prow" ${attrs}><span class="tile-ic">${icon(ic)}</span><span class="grow">${label}</span>${extra}${icon('chevron')}</button></li>`;
     return `<div class="profile-head"><span class="avatar-xl" aria-hidden="true">${esc(initials(u.name))}</span><div><h1>${esc(u.name)}</h1>${p ? planChip(p) : '<span class="small muted">Sin plan</span>'}</div></div>
+      ${ownFee(u)}
       <ul class="plist">
         ${row('data-act="nav" data-view="bonos"', 'card', 'Mis bonos', `<span class="small muted">${active.length ? `${active.length} activo${active.length > 1 ? 's' : ''}` : 'Ninguno activo'}</span>`)}
         ${p?.individual ? row('data-act="nav" data-view="personal"', 'user', 'Entreno personal') : ''}
@@ -642,9 +668,6 @@ const VIEWS = {
     const today = todayISO();
     const sessions = S.sessions.filter(s => s.date === today).sort((a, b) => a.time.localeCompare(b.time));
     const appts = S.appointments.filter(a => a.date === today && a.status === 'confirmada').sort((a, b) => a.time.localeCompare(b.time));
-    const pending = S.appointments.filter(a => a.status === 'confirmada' && !a.paid && !a.userBonoId);
-    const pendingBonos = S.userBonos.filter(b => !b.paid);
-    const debt = pending.reduce((t, a) => t + num(a.price), 0) + pendingBonos.reduce((t, b) => t + num(b.price), 0);
     const setup = !S.templates.length || !S.monitors.length || !clients().length;
     return `${installBanner()}<div class="hello"><div><p class="eyebrow">${esc(fmtLong(today))}</p><h1>Panel</h1></div>${bellInline()}</div>
       <div class="quick"><button class="btn gold" data-act="new-session">${icon('plus')}Nueva sesión</button><button class="btn ghost" data-act="edit-user">${icon('users')}Alta de cliente</button></div>
@@ -653,7 +676,7 @@ const VIEWS = {
         <div class="stat"><b>${clients().filter(u => u.active).length}</b><span>Clientes activos</span></div>
         <div class="stat"><b>${sessions.filter(s => s.status !== 'cerrada').length}</b><span>Sesiones hoy</span></div>
         <div class="stat"><b>${sessions.reduce((t, s) => t + s.taken, 0)}</b><span>Reservas hoy</span></div>
-        <div class="stat"><b>${money(debt)}</b><span>Pendiente de cobro</span></div>
+        <div class="stat clickable" data-act="nav" data-view="admin-cash"><b>${money(pendingTotals().total)}</b><span>Pendiente de cobro</span></div>
       </div>
       <div class="grid">
         <div class="card"><h2 class="h3">Sesiones de hoy</h2>${sessions.length ? `<ul class="list">${sessions.map(s => `<li data-act="edit-session" data-id="${s.id}" style="cursor:pointer">
@@ -699,19 +722,29 @@ const VIEWS = {
 
   'admin-users'() {
     const list = [...S.users].sort((a, b) => (a.role === b.role ? a.name.localeCompare(b.name) : a.role === 'admin' ? -1 : 1));
+    const owes = u => pendingFees(u.id).length > 0;
+    const paid = u => !owes(u) && currentFee(u.id)?.status === 'pagada';
+    const shown = ui.feeFilter === 'no-cobrados' ? list.filter(owes) : ui.feeFilter === 'cobrados' ? list.filter(paid) : list;
+    const tab = (id, l) => `<button class="btn sm ${ui.feeFilter === id ? '' : 'ghost'}" data-act="fee-filter" data-f="${id}" aria-pressed="${ui.feeFilter === id}">${l}</button>`;
     return `<div class="section-head"><h1 style="margin:0">Clientes</h1><button class="btn sm" data-act="edit-user">Alta de cliente</button></div>
-      <div class="field"><input type="search" aria-label="Buscar usuarios" placeholder="Buscar por nombre, email o teléfono…" data-filter="users"></div>
-      <div class="table-wrap" tabindex="0"><table><thead><tr><th>Nombre</th><th>Plan</th><th>Horas fijas</th><th>Bonos</th><th>Estado</th><th><span class="sr-only">Acciones</span></th></tr></thead><tbody>
-      ${list.map(u => {
+      <p class="eyebrow">Cuotas de ${esc(fmtMonth(todayISO()))}</p>
+      <div class="row" style="margin-bottom:1rem" role="group" aria-label="Filtrar por cuota">${tab('todos', 'Todos')}${tab('no-cobrados', `No cobrados (${list.filter(owes).length})`)}${tab('cobrados', 'Cobrados')}</div>
+      ${S.prices.length ? '' : '<div class="notice">Todavía no hay cuotas: pon el precio mensual de cada plan en <button class="linkbtn" data-act="nav" data-view="admin-settings">Ajustes</button>.</div>'}
+      <div class="field"><input type="search" aria-label="Buscar usuarios" placeholder="Buscar por nombre, email o teléfono…" data-filter="users" value="${esc(ui.userSearch)}"></div>
+      <div class="table-wrap" tabindex="0"><table><thead><tr><th>Nombre</th><th>Cuota</th><th>Plan</th><th>Horas fijas</th><th>Bonos</th><th>Estado</th><th><span class="sr-only">Acciones</span></th></tr></thead><tbody>
+      ${shown.map(u => {
         const bonos = S.userBonos.filter(b => b.userId === u.id && b.remaining > 0 && (!b.expiresAt || b.expiresAt >= todayISO()));
-        return `<tr data-search="${esc((u.name + ' ' + u.email + ' ' + u.phone).toLowerCase())}">
+        const search = `${u.name} ${u.email} ${u.phone}`.toLowerCase(), debt = pendingFees(u.id);
+        return `<tr data-search="${esc(search)}" ${search.includes(ui.userSearch.trim().toLowerCase()) ? '' : 'hidden'}>
           <td><b>${esc(u.name)}</b>${u.role === 'admin' ? ' <span class="badge">Admin</span>' : ''}<br><span class="small muted">${esc(u.email || u.phone || '')}</span></td>
+          <td>${u.role === 'admin' && !debt.length ? '—' : `<div class="feecell"><button class="feestate" data-act="fees" data-id="${u.id}" aria-label="Ver las cuotas de ${esc(u.name)}">${feeBadge(u)}</button>
+            ${debt.length ? `<button class="btn sm" data-act="charge" data-kind="cuota" data-id="${debt[0].id}">Cobrar</button>` : ''}</div>`}</td>
           <td>${u.role === 'admin' ? '—' : planChip(planOf(u))}</td>
           <td class="small">${u.fixedSlots.map(f => `${DAYS_SHORT[f.weekday - 1]} ${f.time}`).join(', ') || '—'}</td>
           <td class="small">${bonos.map(b => `${esc(b.name)} (${b.remaining})`).join('<br>') || '—'}</td>
           <td>${u.active ? '<span class="badge ok">Activo</span>' : '<span class="badge">Baja</span>'}</td>
           <td><button class="btn ghost sm" data-act="edit-user" data-id="${u.id}">Editar</button></td></tr>`;
-      }).join('')}</tbody></table></div>`;
+      }).join('') || `<tr><td colspan="7" class="muted">${ui.feeFilter === 'no-cobrados' ? 'Nadie debe ninguna cuota.' : 'Todavía no hay ninguna cuota cobrada este mes.'}</td></tr>`}</tbody></table></div>`;
   },
 
   'admin-monitors'() {
@@ -734,7 +767,8 @@ const VIEWS = {
       <div class="table-wrap" tabindex="0"><table><thead><tr><th>Fecha</th><th>Hora</th><th>Servicio</th><th>Cliente</th><th>Importe</th><th>Pago</th><th><span class="sr-only">Acciones</span></th></tr></thead><tbody>
       ${list.map(a => `<tr><td>${fmtDate(a.date)}</td><td>${a.time}</td><td>${esc(a.serviceName)}</td><td>${esc(userName(a.userId))}</td>
         <td class="num">${a.userBonoId ? '—' : money(a.price)}</td><td>${payBadge(a)}</td>
-        <td class="row">${!a.paid && !a.userBonoId ? `<button class="btn sm" data-act="appt-paid" data-id="${a.id}">Cobrado</button>` : ''}
+        <td class="row">${!a.paid && !a.userBonoId ? `<button class="btn sm" data-act="charge" data-kind="cita" data-id="${a.id}">Cobrar</button>` : ''}
+        ${a.paid && !a.userBonoId ? `<button class="btn ghost sm" data-act="charge" data-kind="cita" data-id="${a.id}">Cambiar pago</button>` : ''}
         ${!isPast(a.date, a.time) ? `<button class="btn ghost sm" data-act="appt-cancel" data-id="${a.id}">Cancelar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No hay citas.</td></tr>'}
       </tbody></table></div>`;
   },
@@ -750,9 +784,26 @@ const VIEWS = {
       <div class="table-wrap" tabindex="0"><table><thead><tr><th>Cliente</th><th>Bono</th><th>Quedan</th><th>Caduca</th><th>Pago</th><th><span class="sr-only">Acciones</span></th></tr></thead><tbody>
       ${S.userBonos.map(b => `<tr><td>${esc(userName(b.userId))}</td><td>${esc(b.name)}</td><td class="num">${b.remaining}/${b.total}</td>
         <td>${b.expiresAt ? (b.expiresAt < todayISO() ? '<span class="badge bad">Caducado</span>' : fmtDate(b.expiresAt)) : '—'}</td>
-        <td>${b.paid ? '<span class="badge ok">Pagado</span>' : `<span class="badge warn">Pendiente ${money(b.price)}</span>`}</td>
-        <td>${b.paid ? '' : `<button class="btn sm" data-act="bono-paid" data-id="${b.id}">Cobrado</button>`}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Todavía no se ha vendido ningún bono.</td></tr>'}
+        <td>${payBadge(b)}</td>
+        <td><button class="btn ${b.paid ? 'ghost ' : ''}sm" data-act="charge" data-kind="bono" data-id="${b.id}">${b.paid ? 'Cambiar pago' : 'Cobrar'}</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">Todavía no se ha vendido ningún bono.</td></tr>'}
       </tbody></table></div></div>`;
+  },
+
+  'admin-cash'() {
+    const sum = m => S.cash.filter(c => (c.method || '') === m).reduce((t, c) => t + num(c.amount), 0);
+    const card = sum('tarjeta'), cash = sum('efectivo'), other = sum(''), p = pendingTotals();
+    const stat = (n, l) => `<div class="stat"><b>${money(n)}</b><span>${l}</span></div>`;
+    return `<div class="section-head"><h1 style="margin:0">Caja</h1><button class="btn sm" data-act="cash-csv" ${S.cash.length ? '' : 'disabled'}>Descargar para Excel</button></div>
+      <div class="weeknav"><button class="btn ghost sm" data-act="cash-month" data-d="-1" aria-label="Mes anterior">‹</button><b>${esc(fmtMonth(ui.cashMonth))}</b>
+        <button class="btn ghost sm" data-act="cash-month" data-d="1" aria-label="Mes siguiente" ${ui.cashMonth >= monthOf(todayISO()) ? 'disabled' : ''}>›</button></div>
+      <div class="stats">${stat(card + cash + other, 'Cobrado en el mes')}${stat(card, 'Tarjeta')}${stat(cash, 'Efectivo')}${other ? stat(other, 'Sin indicar forma') : ''}</div>
+      <div class="card" style="margin-bottom:1.4rem"><div class="row spread"><h2 class="h3" style="margin:0">Pendiente de cobro hoy: ${money(p.total)}</h2>
+        ${p.fees ? '<button class="btn ghost sm" data-act="who-owes">Ver quién debe</button>' : ''}</div>
+        <p class="small muted" style="margin:.4rem 0 0">Cuotas ${money(p.fees)} · Bonos ${money(p.bonos)} · Citas ${money(p.appts)}</p></div>
+      <div class="table-wrap" tabindex="0"><table><thead><tr><th>Fecha</th><th>Cliente</th><th>Importe</th><th>Forma</th><th>Concepto</th></tr></thead><tbody>
+      ${S.cash.map(c => `<tr><td>${fmtDate(toISO(new Date(c.paidAt)))}</td><td>${esc(c.userName)}</td><td class="num">${money(c.amount)}</td><td>${METHODS[c.method] || '<span class="muted">Sin indicar</span>'}</td><td>${esc(c.concept)}</td></tr>`).join('')
+        || '<tr><td colspan="5" class="muted">No hay cobros este mes.</td></tr>'}</tbody></table></div>
+      <p class="small muted" style="margin-top:.8rem">Cada cobro cuenta en el mes en que se cobró. Los bonos y citas cobrados antes de estrenar la caja no aparecen, porque no se guardaba la fecha.</p>`;
   },
 
   'admin-news'() {
@@ -775,8 +826,8 @@ const VIEWS = {
         <div class="actions"><button class="btn">Guardar ajustes</button></div>
       </form>
       <div class="section"><div class="section-head"><h2>Planes</h2><button class="btn sm" data-act="edit-plan">Nuevo plan</button></div>
-      <div class="table-wrap" tabindex="0"><table><thead><tr><th>Plan</th><th>Sesiones/semana</th><th>Entreno personal</th><th>Clientes</th><th><span class="sr-only">Acciones</span></th></tr></thead><tbody>
-      ${S.plans.map(p => `<tr><td>${planChip(p)}</td><td>${p.weekly == null ? 'Ilimitado' : p.weekly}</td><td>${p.individual ? 'Sí' : 'No'}</td>
+      <div class="table-wrap" tabindex="0"><table><thead><tr><th>Plan</th><th>Sesiones/semana</th><th>Entreno personal</th><th>Cuota mensual</th><th>Clientes</th><th><span class="sr-only">Acciones</span></th></tr></thead><tbody>
+      ${S.plans.map(p => `<tr><td>${planChip(p)}</td><td>${p.weekly == null ? 'Ilimitado' : p.weekly}</td><td>${p.individual ? 'Sí' : 'No'}</td><td>${priceOf(p.id) ? money(priceOf(p.id)) : '<span class="muted">Sin cuota</span>'}</td>
         <td class="num">${S.users.filter(u => u.planId === p.id).length}</td><td><button class="btn ghost sm" data-act="edit-plan" data-id="${p.id}">Editar</button></td></tr>`).join('')}
       </tbody></table></div></div>
       <div class="section"><div class="section-head"><h2>Servicios</h2><button class="btn sm" data-act="edit-service">Nuevo servicio</button></div>
@@ -842,7 +893,43 @@ function myUpcoming(u, withActions = false) {
 
 function payBadge(a) {
   if (a.userBonoId) return '<span class="badge ok">Bono</span>';
-  return a.paid ? '<span class="badge ok">Pagado</span>' : `<span class="badge warn">Pendiente ${money(a.price)}</span>`;
+  return a.paid ? `<span class="badge ok">Pagado${a.payMethod ? ` · ${METHODS[a.payMethod]}` : ''}</span>` : `<span class="badge warn">Pendiente ${money(a.price)}</span>`;
+}
+
+/* ---------- cobros ---------- */
+/** Estado de la cuota de un cliente para la lista: cuenta también los meses atrasados. */
+function feeBadge(u) {
+  const debt = pendingFees(u.id), cur = currentFee(u.id);
+  if (debt.length > 1) return `<span class="badge bad">Debe ${debt.length} meses</span>`;
+  if (debt.length) return debt[0].month === monthOf(todayISO()) ? '<span class="badge warn">No cobrado</span>' : `<span class="badge bad">Debe ${esc(monthName(debt[0].month))}</span>`;
+  if (cur?.status === 'pagada') return `<span class="badge ok">${METHODS[cur.method] || 'Pagado'}</span>`;
+  return '<span class="badge">Sin cuota</span>';
+}
+/** Lo que ve cada cliente de su propia cuota. */
+function ownFee(u) {
+  const debt = pendingFees(u.id), cur = currentFee(u.id);
+  if (!debt.length && cur?.status !== 'pagada') return '';
+  const row = (f, badge) => `<li><span class="grow"><b>${esc(cap(fmtMonth(f.month)))}</b><br><span class="small muted">${esc(f.planName)} · ${money(f.amount)}</span></span>${badge}</li>`;
+  return `<div class="card" style="margin-bottom:1rem"><h2 class="h3">Mi cuota</h2><ul class="list">
+    ${debt.map(f => row(f, '<span class="badge warn">Pendiente</span>')).join('')}
+    ${cur?.status === 'pagada' ? row(cur, `<span class="badge ok">Pagada · ${METHODS[cur.method] || ''}</span>`) : ''}</ul>
+    ${debt.length ? '<p class="small muted" style="margin:.6rem 0 0">Se paga en el centro, con tarjeta o en efectivo.</p>' : ''}</div>`;
+}
+/** Reúne cuota, bono o cita con la misma forma para la ventana de cobro. */
+function chargeItem(kind, id) {
+  if (kind === 'cuota') {
+    const f = byId(S.fees, id) || byId(S.feeHistory, id);
+    return f && { userId: f.userId, label: `Cuota de ${fmtMonth(f.month)} · ${f.planName}`, amount: f.amount, paid: f.status === 'pagada', method: f.method, paidAt: f.paidAt };
+  }
+  const x = byId(kind === 'bono' ? S.userBonos : S.appointments, id);
+  return x && { userId: x.userId, label: kind === 'bono' ? `Bono: ${x.name}` : `Cita: ${x.serviceName}, ${fmtDate(x.date)} a las ${x.time}`, amount: x.price, paid: x.paid, method: x.payMethod, paidAt: x.paidAt };
+}
+function cashCSV() {
+  // Un texto que empieza por = + - @ podría ejecutarse como fórmula al abrirlo en Excel: se le antepone un apóstrofo.
+  const cell = v => { let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t)) t = `'${t}`; return `"${t.replace(/"/g, '""')}"`; };
+  const rows = [...S.cash].reverse().map(c => [cell(new Date(c.paidAt).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Madrid' })),
+    cell(c.userName), cell(c.concept), cell(METHODS[c.method] || 'Sin indicar'), num(c.amount).toFixed(2).replace('.', ',')].join(';'));
+  return '\ufeff' + ['Fecha;Cliente;Concepto;Forma de pago;Importe (€)', ...rows].join('\r\n');
 }
 
 function bonoCard(b, own = false) {
@@ -917,6 +1004,47 @@ function modalTemplate(id) {
     </form>`);
 }
 
+const PAY_OPTS = [['tarjeta', 'Tarjeta'], ['efectivo', 'Efectivo'], ['no', 'No cobrado']];
+const payArgs = fd => { const m = fd.get('method'); return { p_paid: m in METHODS, p_method: m in METHODS ? m : null }; };
+
+/** Cobrar (o corregir el cobro de) una cuota, un bono o una cita. «back» dice a qué ficha volver al terminar. */
+function modalCharge(kind, id, back = '') {
+  const x = chargeItem(kind, id);
+  if (!x) return;
+  const others = kind === 'cuota' && !back ? pendingFees(x.userId).filter(f => f.id !== id) : [];
+  const btn = m => `<button type="button" class="btn ${x.method === m ? 'gold' : ''}" data-act="charge-ok" data-v="${m}" ${x.method === m ? 'aria-pressed="true"' : ''}>${icon(m === 'tarjeta' ? 'card' : 'cash')}${METHODS[m]}</button>`;
+  openModal(`${modalHead(x.paid ? 'Cambiar pago' : 'Cobrar')}
+    <p><b>${esc(userName(x.userId))}</b><br>${esc(x.label)}</p>
+    ${x.paid ? `<p class="small muted">Cobrado${x.method ? ` con ${x.method === 'efectivo' ? 'dinero en efectivo' : 'tarjeta'}` : ', sin indicar la forma de pago'}${x.paidAt ? ` · ${fmtStamp(x.paidAt)}` : ''}</p>` : ''}
+    <form data-form="charge" data-kind="${kind}" data-id="${id}" data-back="${back}">
+      ${field('Importe (€)', `<input name="amount" type="number" min="0" step="0.01" inputmode="decimal" required value="${x.amount}">`)}
+      <p class="small muted" style="margin:0 0 .4rem">${x.paid ? '¿Cómo ha pagado? Al elegir se guarda el cambio; la fecha del cobro no se mueve.' : '¿Cómo paga? Al elegir queda cobrado.'}</p>
+      <div class="paychoice">${btn('tarjeta')}${btn('efectivo')}</div>
+      ${x.paid ? '<div class="actions"><button type="button" class="btn danger" data-act="charge-undo">Deshacer cobro</button></div>'
+        : kind === 'cuota' ? '<div class="actions"><button type="button" class="btn ghost" data-act="fee-amount">Guardar importe sin cobrar</button></div>' : ''}
+    </form>
+    ${others.length ? `<p class="small">También debe ${esc(others.map(f => fmtMonth(f.month)).join(', '))}. <button class="linkbtn" data-act="fees" data-id="${x.userId}">Ver todas sus cuotas</button></p>` : ''}`);
+}
+
+/** Todas las cuotas de un cliente, desde la primera. */
+async function modalFees(uid) {
+  const u = byId(S.users, uid);
+  if (!u) return closeModal();
+  try { S.feeHistory = must(await sb.from('monthly_fees').select('*').eq('user_id', uid).order('month', { ascending: false })).map(cam); } catch (e) { return toast(errMsg(e), 'error'); }
+  const debt = S.feeHistory.filter(f => f.status === 'pendiente');
+  const row = f => {
+    const st = f.status === 'pagada' ? `<span class="badge ok">${METHODS[f.method] || 'Pagada'}</span>` : f.status === 'anulada' ? '<span class="badge">Anulada</span>' : '<span class="badge warn">No cobrado</span>';
+    const b = f.status === 'anulada' ? `<button class="btn ghost sm" data-act="fee-void" data-id="${f.id}" data-v="0">Recuperar</button>`
+      : f.status === 'pagada' ? `<button class="btn ghost sm" data-act="charge" data-kind="cuota" data-id="${f.id}" data-back="fees">Cambiar pago</button>`
+        : `<button class="btn sm" data-act="charge" data-kind="cuota" data-id="${f.id}" data-back="fees">Cobrar</button><button class="btn ghost sm" data-act="fee-void" data-id="${f.id}" data-v="1">Anular</button>`;
+    return `<li><span class="grow"><b>${esc(cap(fmtMonth(f.month)))}</b> ${st}<br><span class="small muted">${esc(f.planName)} · ${money(f.amount)}${f.paidAt ? ` · cobrada el ${fmtDate(toISO(new Date(f.paidAt)))}` : ''}</span></span><span class="feebtns">${b}</span></li>`;
+  };
+  openModal(`${modalHead(`Cuotas de ${u.name}`)}
+    ${debt.length ? `<div class="row spread" style="margin-bottom:.5rem"><b>Debe ${money(debt.reduce((t, f) => t + num(f.amount), 0))}</b>${u.active ? `<button class="btn ghost sm" data-act="fee-remind" data-id="${uid}">${icon('bell')}Recordar pago</button>` : ''}</div>` : ''}
+    ${S.feeHistory.length ? `<ul class="list">${S.feeHistory.map(row).join('')}</ul>` : '<p class="muted">No tiene cuotas. Se crean solas cuando tiene un plan con precio mensual (Ajustes → Planes).</p>'}
+    <div class="actions"><button class="btn ghost" data-act="edit-user" data-id="${uid}">Abrir su ficha</button></div>`);
+}
+
 function modalUser(id) {
   const u = byId(S.users, id) || { name: '', email: '', phone: '', role: 'cliente', planId: '', active: true, fixedSlots: [], notes: '' };
   const slots = [...new Map([...S.templates].sort((a, b) => a.weekday - b.weekday || a.time.localeCompare(b.time))
@@ -946,13 +1074,15 @@ function modalUser(id) {
       ${field('Notas internas', `<textarea name="notes">${esc(u.notes)}</textarea>`)}
       <div class="actions">${id && id !== authUser.id ? `<button type="button" class="btn danger" data-act="delete-user" data-id="${id}">Eliminar usuario</button>` : ''}<button class="btn">Guardar</button></div>
     </form>
+    ${id && (u.role === 'cliente' || pendingFees(id).length) ? `<h3 style="margin-top:1.25rem">Cuota mensual</h3>
+      <div class="row spread">${feeBadge(u)}<button class="btn ghost sm" data-act="fees" data-id="${id}">Ver y cobrar cuotas</button></div>` : ''}
     ${id ? `<h3 style="margin-top:1.25rem">Bonos</h3>
       <ul class="list">${bonos.map(b => `<li><span class="grow">${esc(b.name)}<br><span class="small muted">Quedan ${b.remaining}/${b.total}${b.expiresAt ? ` · caduca ${fmtDate(b.expiresAt)}` : ''}</span></span>
-        ${b.paid ? '<span class="badge ok">Pagado</span>' : '<span class="badge warn">Pendiente</span>'}
+        ${payBadge(b)}<button class="btn ${b.paid ? 'ghost ' : ''}sm" data-act="charge" data-kind="bono" data-id="${b.id}" data-back="user">${b.paid ? 'Cambiar pago' : 'Cobrar'}</button>
         <button class="btn ghost sm" data-act="delete-userbono" data-id="${b.id}" data-user="${id}">Quitar</button></li>`).join('') || '<li class="muted">Sin bonos.</li>'}</ul>
       ${S.bonoTypes.length ? `<form data-form="sell-bono" data-id="${id}" class="row" style="margin-top:.5rem">
         <select name="bonoTypeId" aria-label="Tipo de bono" style="flex:1;min-width:180px">${options(S.bonoTypes.map(t => [t.id, `${t.name} · ${money(t.price)}`]), '')}</select>
-        <label class="check"><input type="checkbox" name="paid" checked> Pagado</label><button class="btn sm">Añadir bono</button></form>` : '<p class="small muted">Crea antes algún tipo de bono en la sección Bonos.</p>'}` : ''}`);
+        <select name="method" aria-label="Forma de pago" required style="flex:1;min-width:150px">${options(PAY_OPTS, '', { empty: '¿Cómo paga?' })}</select><button class="btn sm">Añadir bono</button></form>` : '<p class="small muted">Crea antes algún tipo de bono en la sección Bonos.</p>'}` : ''}`);
 }
 
 function modalMonitor(id) {
@@ -987,8 +1117,11 @@ function modalPlan(id) {
       <div class="fields">
         ${field('Nombre', `<input name="name" required value="${esc(p.name)}">`)}
         ${field('Sesiones por semana (vacío = ilimitado)', `<input name="weekly" type="number" min="0" value="${p.weekly ?? ''}">`)}
+        ${field('Cuota mensual en € (vacío = sin cuota)', `<input name="price" type="number" min="0" step="0.01" inputmode="decimal" value="${id ? priceOf(id) ?? '' : ''}">`)}
         ${field('Color', `<input name="color" type="color" value="${esc(p.color)}">`)}
       </div>
+      <p class="small muted">${id && priceOf(id) ? 'Si cambias la cuota, se aplica desde el mes que viene: las cuotas ya creadas no cambian.'
+        : `Al poner la cuota se apunta como «No cobrado» el mes de ${esc(monthName(todayISO()))} a quien tenga este plan. Si prefieres empezar el mes que viene, ponla a partir del día 1.`} Los clientes no ven este precio, solo su propia cuota.</p>
       <label class="check"><input type="checkbox" name="individual" ${p.individual ? 'checked' : ''}> Incluye entreno personal (puede reservar horas libres fuera del horario)</label>
       <div class="actions">${id ? `<button type="button" class="btn danger" data-act="delete-plan" data-id="${id}">Eliminar</button>` : ''}<button class="btn">Guardar</button></div>
     </form>`);
@@ -1048,7 +1181,7 @@ function modalAdminAppt() {
         ${field('Hora', '<input name="time" type="time" step="900" required>')}
       </div>
       <label class="check"><input type="checkbox" name="useBono" checked> Usar bono del cliente si tiene</label>
-      <label class="check"><input type="checkbox" name="paid"> Ya está pagada</label>
+      ${field('Pago (si no usa bono)', `<select name="method">${options(PAY_OPTS, 'no')}</select>`)}
       <div class="actions"><button class="btn">Crear cita</button></div>
     </form>`);
 }
@@ -1074,7 +1207,7 @@ function modalNotifs() {
 function modalMore() {
   const tile = (view, ic, label) => `<button class="tile" data-act="nav" data-view="${view}"><span class="tile-ic">${icon(ic)}</span><span>${label}</span></button>`;
   openModal(`${modalHead('Más secciones')}
-    <div class="tiles" style="margin-top:0">${tile('admin-monitors', 'coach', 'Monitores')}${tile('admin-bonos', 'card', 'Bonos')}${tile('admin-news', 'news', 'Noticias')}${tile('admin-settings', 'gear', 'Ajustes')}</div>
+    <div class="tiles" style="margin-top:0">${tile('admin-cash', 'cash', 'Caja')}${tile('admin-monitors', 'coach', 'Monitores')}${tile('admin-bonos', 'card', 'Bonos')}${tile('admin-news', 'news', 'Noticias')}${tile('admin-settings', 'gear', 'Ajustes')}</div>
     <ul class="plist" style="margin:1rem 0 0">
       <li><button class="prow" data-act="account"><span class="tile-ic">${icon('user')}</span><span class="grow">Mi cuenta</span><span class="small muted">Contraseña</span>${icon('chevron')}</button></li>
       <li><button class="prow" data-act="logout"><span class="tile-ic">${icon('logout')}</span><span class="grow">Cerrar sesión</span></button></li>
@@ -1085,6 +1218,7 @@ function modalAccount() {
   const u = me();
   openModal(`${modalHead('Mi cuenta')}
     <p>${esc(u.name)}<br><span class="small muted">${esc(u.email)}</span></p>
+    ${isMobile() ? '' : ownFee(u)}
     <form data-form="my-password">
       ${field('Nueva contraseña (mínimo 8 caracteres)', '<input name="password" type="password" minlength="8" required autocomplete="new-password">')}
       ${field('Repítela', '<input name="password2" type="password" minlength="8" required autocomplete="new-password">')}
@@ -1096,6 +1230,17 @@ function modalAccount() {
 /* =========================================================================
  * EVENTOS: clics
  * ========================================================================= */
+/** Guarda un cambio de la ventana de cobro. Si falla, la ventana sigue abierta con lo escrito. */
+async function chargeDone(f, work, msg) {
+  const { kind, id, back } = f.dataset, uid = chargeItem(kind, id)?.userId;
+  let ok = false;
+  await act(async () => { await work(); ok = true; }, msg);
+  if (!ok) return;
+  if (back === 'fees') return modalFees(uid);
+  if (back === 'user') return modalUser(uid);
+  closeModal();
+}
+
 const ACTIONS = {
   logout: async () => { closeModal(); await sb.auth.signOut(); },
   more: () => modalMore(),
@@ -1135,6 +1280,15 @@ const ACTIONS = {
   'svc-slot': d => modalApptConfirm(d.time),
   'personal-slot': d => modalPersonal(d.time),
   'appt-cancel': async d => {
+    const a = byId(S.appointments, d.id);
+    if (isAdmin() && a?.paid && !a.userBonoId) {   // para que la caja cuadre
+      const r = await ask(`Esta cita está cobrada (${money(a.price)}). ¿Has devuelto el dinero?`, { ok: 'Cancelar: dinero devuelto', extra: 'Cancelar sin devolverlo', cancel: 'Mantener cita' });
+      if (!r) return;
+      return act(async () => {
+        await rpc('cancel_appointment', { p_id: d.id });
+        if (r === true) await rpc('admin_undo_payment', { p_kind: 'cita', p_id: d.id });
+      }, r === true ? 'Cita cancelada y cobro quitado de la caja' : 'Cita cancelada; el cobro sigue en la caja');
+    }
     if (!await ask('¿Cancelar esta cita?', { ok: 'Cancelar cita', cancel: 'Mantener cita' })) return;
     act(() => rpc('cancel_appointment', { p_id: d.id }), 'Cita cancelada');
   },
@@ -1166,11 +1320,12 @@ const ACTIONS = {
   'edit-user': d => modalUser(d.id),
   'delete-user': async d => {
     const u = byId(S.users, d.id);
-    if (!await ask(`¿Eliminar a ${u.name} y TODO su historial? Si solo quieres darle de baja, desmarca "Usuario activo".`, { ok: 'Eliminar usuario', danger: true })) return;
+    if (!await ask(`¿Eliminar a ${u.name} y TODO su historial? También se borran sus cobros de la caja. Si solo quieres darle de baja, desmarca "Usuario activo".`, { ok: 'Eliminar usuario', danger: true })) return;
     closeModal(); act(() => fn('admin-users', { action: 'delete', userId: d.id }), 'Usuario eliminado');
   },
   'delete-userbono': async d => {
-    if (!await ask('¿Quitar este bono al cliente?', { ok: 'Quitar bono', danger: true })) return;
+    const b = byId(S.userBonos, d.id);
+    if (!await ask(`¿Quitar este bono al cliente?${b?.paid ? ` Está cobrado (${money(b.price)}): también desaparecerá de la caja.` : ''}`, { ok: 'Quitar bono', danger: true })) return;
     act(async () => must(await sb.from('user_bonos').delete().eq('id', d.id))).then(() => modalUser(d.user));
   },
   'edit-monitor': d => modalMonitor(d.id),
@@ -1178,15 +1333,49 @@ const ACTIONS = {
     if (!await ask('¿Eliminar este monitor? Sus clases quedarán "sin monitor".', { ok: 'Eliminar monitor', danger: true })) return;
     closeModal(); act(async () => must(await sb.from('monitors').delete().eq('id', d.id)));
   },
+  charge: d => modalCharge(d.kind, d.id, d.back),
+  'charge-ok': (d, el) => {
+    const f = el.closest('form');
+    if (!f.reportValidity()) return;
+    chargeDone(f, () => rpc('admin_set_payment', { p_kind: f.dataset.kind, p_id: f.dataset.id, p_method: d.v, p_amount: num(f.elements.amount.value) }), `Cobrado: ${METHODS[d.v].toLowerCase()}`);
+  },
+  'charge-undo': async (d, el) => {
+    const f = el.closest('form');
+    if (!await ask('¿Deshacer este cobro? Volverá a aparecer como no cobrado y saldrá de la caja.', { ok: 'Deshacer cobro', danger: true })) return;
+    chargeDone(f, () => rpc('admin_undo_payment', { p_kind: f.dataset.kind, p_id: f.dataset.id }), 'Cobro deshecho');
+  },
+  'fee-amount': (d, el) => {
+    const f = el.closest('form');
+    if (!f.reportValidity()) return;
+    chargeDone(f, () => rpc('admin_set_fee_amount', { p_fee: f.dataset.id, p_amount: num(f.elements.amount.value) }), 'Importe guardado');
+  },
+  fees: d => modalFees(d.id),
+  'fee-void': async d => {
+    const f = byId(S.feeHistory, d.id), off = d.v === '1';
+    if (off && !await ask(`¿Anular la cuota de ${fmtMonth(f.month)}? ${userName(f.userId)} dejará de deber ese mes. Puedes recuperarla después.`, { ok: 'Anular cuota', danger: true })) return;
+    act(() => rpc('admin_void_fee', { p_fee: d.id, p_void: off }), off ? 'Cuota anulada' : 'Cuota recuperada').then(() => modalFees(f.userId));
+  },
+  'fee-remind': async d => {
+    if (!await ask(`¿Enviar a ${userName(d.id)} un aviso de cuota pendiente? Lo verá en la campanita de su app.`, { ok: 'Enviar aviso', cancel: 'No enviar' })) return;
+    act(() => rpc('admin_remind_fee', { p_user: d.id }), 'Aviso enviado');
+  },
+  'fee-filter': d => { ui.feeFilter = d.f; render(); },
+  'who-owes': () => { ui.feeFilter = 'no-cobrados'; ui.userSearch = ''; ACTIONS.nav({ view: 'admin-users' }); },
+  'cash-month': d => { ui.cashMonth = addMonths(ui.cashMonth, num(d.d)); act(async () => {}); },
+  'cash-csv': () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([cashCSV()], { type: 'text/csv;charset=utf-8' }));
+    a.download = `caja-nf-${ui.cashMonth.slice(0, 7)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  },
   'appt-filter': d => { ui.apptFilter = d.f; render(); },
-  'appt-paid': d => act(async () => must(await sb.from('appointments').update({ paid: true }).eq('id', d.id)), 'Marcada como cobrada'),
   'admin-new-appt': () => modalAdminAppt(),
   'edit-bonotype': d => modalBonoType(d.id),
   'delete-bonotype': async d => {
     if (!await ask('¿Eliminar este tipo de bono? Los ya vendidos se mantienen.', { ok: 'Eliminar tipo de bono', danger: true })) return;
     closeModal(); act(async () => must(await sb.from('bono_types').delete().eq('id', d.id)));
   },
-  'bono-paid': d => act(async () => must(await sb.from('user_bonos').update({ paid: true }).eq('id', d.id)), 'Bono cobrado'),
   'edit-news': d => modalNews(d.id),
   'delete-news': async d => {
     if (!await ask('¿Eliminar esta noticia?', { ok: 'Eliminar noticia', danger: true })) return;
@@ -1291,7 +1480,7 @@ const FORMS = {
     }, f.dataset.id ? 'Usuario guardado' : 'Usuario dado de alta').then(() => byId(S.users, id) && modalUser(id));
   },
   'sell-bono'(fd, f) {
-    return act(() => rpc('admin_sell_bono', { p_user: f.dataset.id, p_type: fd.get('bonoTypeId'), p_paid: fd.get('paid') === 'on' }), 'Bono añadido')
+    return act(() => rpc('admin_sell_bono', { p_user: f.dataset.id, p_type: fd.get('bonoTypeId'), ...payArgs(fd) }), 'Bono añadido')
       .then(() => modalUser(f.dataset.id));
   },
   async monitor(fd, f) {
@@ -1310,11 +1499,17 @@ const FORMS = {
     closeModal();
     return act(async () => must(f.dataset.id ? await sb.from('news').update(row).eq('id', f.dataset.id) : await sb.from('news').insert({ ...row, date: todayISO() })), 'Noticia publicada');
   },
+  charge() { toast('Elige Tarjeta o Efectivo'); },   // al pulsar Intro en el importe
   plan(fd, f) {
     const w = fd.get('weekly');
     const row = { name: fd.get('name').trim(), weekly: w === '' ? null : num(w), individual: fd.get('individual') === 'on', color: fd.get('color') };
+    const price = num(fd.get('price'));
     closeModal();
-    return act(async () => must(f.dataset.id ? await sb.from('plans').update(row).eq('id', f.dataset.id) : await sb.from('plans').insert({ ...row, sort: S.plans.length + 1 })));
+    return act(async () => {
+      const id = f.dataset.id || must(await sb.from('plans').insert({ ...row, sort: S.plans.length + 1 }).select('id').single()).id;
+      if (f.dataset.id) must(await sb.from('plans').update(row).eq('id', id));
+      if (price !== num(priceOf(id))) await rpc('admin_set_plan_price', { p_plan: id, p_price: price });
+    }, 'Plan guardado');
   },
   service(fd, f) {
     const row = { name: fd.get('name').trim(), price: num(fd.get('price')), duration: num(fd.get('duration'), 30) };
@@ -1349,7 +1544,7 @@ const FORMS = {
     const uid = fd.get('userId'), sid = fd.get('serviceId'), date = fd.get('date');
     const useBono = fd.get('useBono') === 'on' && !!activeBono(uid, sid, date);
     closeModal();
-    return act(() => rpc('book_appointment', { p_service: sid, p_date: date, p_time: fd.get('time'), p_use_bono: useBono, p_user: uid, p_paid: fd.get('paid') === 'on' }),
+    return act(() => rpc('book_appointment', { p_service: sid, p_date: date, p_time: fd.get('time'), p_use_bono: useBono, p_user: uid, ...payArgs(fd) }),
       useBono ? 'Cita creada con el bono del cliente' : 'Cita creada');
   },
   personal(fd, f) {
@@ -1406,6 +1601,7 @@ document.addEventListener('change', e => {
 document.addEventListener('input', e => {
   if (e.target.dataset?.filter !== 'users') return;
   const q = e.target.value.trim().toLowerCase();
+  ui.userSearch = e.target.value;   // se conserva al repintar (por ejemplo, después de cobrar)
   document.querySelectorAll('tr[data-search]').forEach(tr => { tr.hidden = q && !tr.dataset.search.includes(q); });
 });
 // Al volver a la pestaña, recargar (otra persona ha podido reservar mientras tanto)

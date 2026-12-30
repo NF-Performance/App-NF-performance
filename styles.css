@@ -260,6 +260,18 @@ th { font-size: .7rem; font-weight: 600; text-transform: uppercase; letter-spaci
 tr:last-child td { border-bottom: 0; }
 td.num { font-variant-numeric: tabular-nums; text-align: right; }
 
+/* cobros */
+.stat.clickable { cursor: pointer; transition: border-color .15s; }
+.stat.clickable:hover { border-color: var(--gold-soft); }
+.feecell { display: flex; align-items: center; gap: .5rem; }
+.feestate { border: 0; background: none; padding: 0; min-height: 44px; font: inherit; cursor: pointer; }
+.feestate:hover .badge { box-shadow: 0 0 0 1px var(--gold-soft); }
+.feestate:focus-visible { outline: 2px solid var(--gold-text); outline-offset: 2px; border-radius: 8px; }
+.feebtns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem; }
+@media (max-width: 480px) { .feebtns { flex-direction: column; align-items: stretch; } }
+.paychoice { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+.paychoice .btn { min-height: 56px; font-size: .92rem; }
+
 /* formularios */
 label { display: block; font-size: .74rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: .3rem; }
 input, select, textarea {
