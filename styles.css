@@ -526,3 +526,5 @@ body.busy main, body.busy #modal { opacity: .7; transition: opacity .2s .15s; }
 h1 small.eyebrow { display: block; margin-bottom: .3rem; }
 .card + .pre { margin-top: 1rem; }
 @media (max-width: 760px) { #toast { bottom: calc(96px + env(safe-area-inset-bottom)); } } /* por encima de la barra de menú */
+.paychoice { grid-template-columns: 1fr 1fr; }
+.paychoice > :nth-child(3) { grid-column: 1 / -1; } /* «Transferencia/Bizum» no cabe en un tercio */

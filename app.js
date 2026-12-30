@@ -519,14 +519,20 @@ function render() {
   syncTyping();
 }
 
+/** La pantalla abierta, si es válida para esta persona, o la primera de su menú. Se decide antes de cargar datos: hay perfiles que empiezan en una pantalla que los pide. */
+function settleView(u) {
+  const nav = u.role === 'admin' ? NAV_ADMIN : navClient();
+  const hidden = u.role === 'admin' ? ['admin-template', 'admin-ejercicios', 'admin-plantillas', 'admin-cliente', 'admin-entreno'] : ['profile', ...(S.online ? ['calendario', 'entreno', 'ficha'] : [])];
+  if (!nav.some(([id]) => id === ui.view) && !hidden.includes(ui.view)) ui.view = nav[0][0];
+  return nav;
+}
+
 function paint() {
   if (!authUser) return renderAuth();
   if (ui.noAccess) return renderNoAccess();
   if (!ui.ready) { $('#app').innerHTML = '<div class="loading"><img src="assets/logo.png" alt="">Cargando</div>'; return; }
   const u = me();
-  const nav = u.role === 'admin' ? NAV_ADMIN : navClient();
-  const hidden = u.role === 'admin' ? ['admin-template', 'admin-ejercicios', 'admin-plantillas', 'admin-cliente', 'admin-entreno'] : ['profile', ...(S.online ? ['calendario', 'entreno', 'ficha'] : [])];
-  if (!nav.some(([id]) => id === ui.view) && !hidden.includes(ui.view)) ui.view = nav[0][0];
+  const nav = settleView(u);
   const n = unread();
   $('#app').innerHTML = `
     <header class="top">
@@ -547,9 +553,12 @@ function paint() {
 /* Las pantallas online piden sus datos al abrirse, no al arrancar la app (LOADERS: ver online.js y online-admin.js). */
 const LOADERS = { ...ONLINE_LOADERS, ...ONLINE_ADMIN_LOADERS };
 async function loadView() {
-  const view = ui.view, load = LOADERS[view];
   ui.loadError = null;
-  if (!load || !me()) return;
+  const u = me();
+  if (!u) return;
+  settleView(u);
+  const view = ui.view, load = LOADERS[view];
+  if (!load) return;
   try { await load(); } catch (e) { console.error(e); if (ui.view === view) ui.loadError = errMsg(e); }
 }
 /** Mientras llegan los datos, o si no han podido llegar. */

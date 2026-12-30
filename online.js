@@ -341,7 +341,7 @@ const ONLINE_VIEWS = {
     const today = week.filter(h => h.date === t), main = today.find(h => h.state !== 'hecho' && h.state !== 'saltado');
     const late = week.filter(h => h.state === 'atrasado'), next = week.filter(h => h.date > t && h.state !== 'hecho'), rest = today.filter(h => h !== main);
     const block = (title, list) => list.length ? `<section class="section"><h2>${title}</h2><div class="wlist">${list.map(h => headCard(h)).join('')}</div></section>` : '';
-    return `<div class="hello"><h1><small>${cap(fmtLong(t))}</small>Hoy</h1>${bellInline()}</div>${syncHTML()}${onlyOnline() ? installBanner() : ''}
+    return `<div class="hello"><div><p class="eyebrow">${cap(fmtLong(t))}</p><h1>Hoy</h1></div>${bellInline()}</div>${syncHTML()}${onlyOnline() ? installBanner() : ''}
       ${!O.loaded || (ui.loadError && !week.length) ? waiting() : `
       ${main ? `<div class="hero"><p class="eyebrow">Tu entreno de hoy</p><p class="hero-big"><b>${esc(main.title)}</b></p><span class="small">${headMeta(main)}</span>
         ${main.intro ? `<p class="pre" style="margin:0">${esc(main.intro)}</p>` : ''}<button class="btn gold" data-act="on-open" data-id="${main.id}">${main.started ? 'Seguir' : 'Empezar'}</button></div>`
