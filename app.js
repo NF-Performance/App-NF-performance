@@ -30,7 +30,7 @@ const money = n => Number(n || 0).toLocaleString('es-ES', { style: 'currency', c
 const initials = name => String(name || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
 const num = (v, def = 0) => { const n = Number(v); return Number.isFinite(n) ? n : def; };
 const camel = s => s.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
-const METHODS = { tarjeta: 'Tarjeta', efectivo: 'Efectivo' };
+const METHODS = { tarjeta: 'Tarjeta', efectivo: 'Efectivo', transferencia: 'Transferencia/Bizum' };
 const monthOf = s => `${s.slice(0, 7)}-01`;
 const addMonths = (s, n) => { const d = fromISO(monthOf(s)); d.setMonth(d.getMonth() + n); return toISO(d); };
 const monthName = s => fromISO(s).toLocaleDateString('es-ES', { month: 'long' });
@@ -50,7 +50,9 @@ const ERRORS = {
   'Invalid login credentials': 'Email o contraseña incorrectos',
   'Failed to fetch': 'No hay conexión con el servidor',
 };
-const errMsg = e => { const m = String(e?.message || e || 'Error'); return ERRORS[m] || m; };
+/** Falta de red. Cada navegador lo dice a su manera, y supabase-js devuelve el error en vez de lanzarlo. */
+const isNet = e => !navigator.onLine || /failed to fetch|load failed|networkerror|network request failed/i.test(String(e?.message || e || ''));
+const errMsg = e => { const m = String(e?.message || e || 'Error'); return ERRORS[m] || (isNet(e) ? ERRORS['Failed to fetch'] : m); };
 const must = ({ data, error }) => { if (error) throw error; return data; };
 async function rpc(name, args = {}) { return must(await sb.rpc(name, args)); }
 async function fn(name, body) {
@@ -71,7 +73,7 @@ let S = {
   settings: { centerName: 'NF Performance', openHour: 7, closeHour: 22, openDays: [1, 2, 3, 4, 5, 6], cancelHours: 2, onlinePayments: false },
   plans: [], services: [], monitors: [], templates: [], bonoTypes: [], news: [], generatedWeeks: [], sessions: [],
   bookings: [], userBonos: [], appointments: [], busy: [], users: [], waitlist: [], notifications: [],
-  fees: [], feeHistory: [], prices: [], cash: [],
+  fees: [], feeHistory: [], prices: [], cash: [], online: null,
 };
 const ui = {
   view: null, week: mondayOf(todayISO()), svcId: null, svcDate: todayISO(), personalDate: todayISO(),
@@ -107,6 +109,11 @@ const ICONS = {
   back: '<path d="m15 18-6-6 6-6"/>',
   arrow: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  dumbbell: '<path d="M6.5 7v10M3.5 9v6M17.5 7v10M20.5 9v6M6.5 12h11"/>',
+  bank: '<path d="M4 8h13M14 5l3 3-3 3M20 16H7M10 13l-3 3 3 3"/>',
+  health: '<path d="M12 20s-7-4.6-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.4-7 10-7 10Z"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  play: '<path d="M8 5.5v13l10-6.5z"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
 };
 const icon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -117,7 +124,7 @@ async function refresh() {
   const weeks = [mondayOf(today), ui.week, mondayOf(ui.personalDate)].sort();
   const from = addDays(weeks[0], -28), to = addDays(weeks[weeks.length - 1], 13);
   const q = p => p.then(must);
-  const [settings, plans, services, monitors, templates, bonoTypes, news, gw, sessions, bookings, userBonos, appts, busy, profiles, fixed, waitlist, notifs, fees, prices, cash] = await Promise.all([
+  const [settings, plans, services, monitors, templates, bonoTypes, news, gw, sessions, bookings, userBonos, appts, busy, profiles, fixed, waitlist, notifs, fees, prices, cash, online, notes] = await Promise.all([
     q(sb.from('settings').select('*').eq('id', 1).single()),
     q(sb.from('plans').select('*').order('sort').order('name')),
     q(sb.from('services').select('*').order('name')),
@@ -138,6 +145,8 @@ async function refresh() {
     q(sb.from('monthly_fees').select('*').or(`status.eq.pendiente,month.gte.${addMonths(today, -1)}`).order('month')),
     q(sb.from('plan_prices').select('*')),
     q(sb.rpc('admin_cash', { p_month: ui.cashMonth })),   // vacío si no es administración
+    q(sb.rpc('my_online')),                               // vacío si no tiene el servicio online
+    q(sb.from('profile_notes').select('*')),              // vacío si no es administración
   ]);
   S.settings = cam(settings);
   S.plans = plans.map(cam); S.services = services.map(cam); S.monitors = monitors.map(cam);
@@ -148,9 +157,9 @@ async function refresh() {
   S.userBonos = userBonos.map(cam); S.appointments = appts.map(cam);
   S.busy = busy.map(r => ({ serviceId: r.service_id, date: r.s_date, time: r.s_time, duration: r.s_duration }));
   const fx = fixed.map(cam);
-  S.users = profiles.map(p => ({ ...cam(p), fixedSlots: fx.filter(f => f.userId === p.id) }));
+  S.users = profiles.map(p => ({ ...cam(p), fixedSlots: fx.filter(f => f.userId === p.id), notes: notes.find(n => n.user_id === p.id)?.body || '' }));
   S.waitlist = waitlist.map(cam); S.notifications = notifs.map(cam);
-  S.fees = fees.map(cam); S.prices = prices.map(cam); S.cash = cash.map(cam);
+  S.fees = fees.map(cam); S.prices = prices.map(cam); S.cash = cash.map(cam); S.online = online;
 }
 
 /** Asegura que existen en el servidor las sesiones de las semanas que se van a ver. */
@@ -164,6 +173,7 @@ async function ensureWeeks() {
 async function go() {
   await refresh();
   if (await ensureWeeks()) await refresh();
+  await loadView();
   render();
 }
 
@@ -452,31 +462,42 @@ function renderNoAccess() {
 /* =========================================================================
  * VISTAS
  * ========================================================================= */
-const NAV_ADMIN = [['admin-home', 'Panel'], ['admin-schedule', 'Horario'], ['admin-users', 'Clientes'], ['admin-monitors', 'Monitores'],
+const NAV_ADMIN = [['admin-home', 'Panel'], ['admin-schedule', 'Horario'], ['admin-users', 'Clientes'], ['admin-online', 'Online'], ['admin-monitors', 'Monitores'],
   ['admin-appointments', 'Citas'], ['admin-bonos', 'Bonos'], ['admin-cash', 'Caja'], ['admin-news', 'Noticias'], ['admin-settings', 'Ajustes']];
+/** Cliente que entrena solo a distancia: no ve nada de reservar en el centro. */
+const onlyOnline = () => S.online?.mode === 'online';
 function navClient() {
+  if (onlyOnline()) return [['hoy', 'Hoy'], ['calendario', 'Calendario'], ['ficha', 'Mi ficha'], ['news', 'Noticias']];
   const nav = [['home', 'Inicio'], ['book', 'Reservar'], ['services', 'Citas'], ['mine', 'Mi agenda']];
   if (planOf(me())?.individual) nav.push(['personal', 'Entreno personal']);
   nav.push(['bonos', 'Mis bonos'], ['news', 'Noticias']);
+  if (S.online) nav.splice(1, 0, ['hoy', 'Entreno']);
   return nav;
 }
 
 // Barra inferior del móvil: 5 botones como máximo. Lo que no cabe va en Perfil (clientes) o en «Más» (administración).
 const BAR_CLIENT = [['home', 'Inicio', 'home'], ['book', 'Reservar', 'book'], ['services', 'Citas', 'leaf'], ['mine', 'Mi agenda', 'agenda'], ['profile', 'Perfil', 'user']];
+const BAR_ONLINE = [['hoy', 'Hoy', 'dumbbell'], ['calendario', 'Calendario', 'cal'], ['profile', 'Perfil', 'user']];
+const BAR_MIXED = [['home', 'Inicio', 'home'], ['hoy', 'Entreno', 'dumbbell'], ['book', 'Reservar', 'book'], ['mine', 'Mi agenda', 'agenda'], ['profile', 'Perfil', 'user']];
+const barClient = () => onlyOnline() ? BAR_ONLINE : S.online ? BAR_MIXED : BAR_CLIENT;
 const BAR_ADMIN = [['admin-home', 'Panel', 'panel'], ['admin-schedule', 'Horario', 'cal'], ['admin-users', 'Clientes', 'users'], ['admin-appointments', 'Citas', 'leaf'], ['more', 'Más', 'dots']];
 // Botón de la barra que se ilumina en cada pantalla
 const BAR_OWNER = { personal: 'profile', bonos: 'profile', news: 'profile', 'admin-template': 'admin-schedule',
-  'admin-monitors': 'more', 'admin-bonos': 'more', 'admin-cash': 'more', 'admin-news': 'more', 'admin-settings': 'more' };
+  'admin-monitors': 'more', 'admin-bonos': 'more', 'admin-cash': 'more', 'admin-news': 'more', 'admin-settings': 'more',
+  'admin-online': 'more', 'admin-ejercicios': 'more', 'admin-plantillas': 'more', 'admin-cliente': 'more', 'admin-entreno': 'more', ficha: 'profile' };
 function bottomBar(admin) {
-  const cur = BAR_OWNER[ui.view] || ui.view;
-  return `<nav class="bottom-nav" aria-label="Menú principal">${(admin ? BAR_ADMIN : BAR_CLIENT).map(([id, label, ic]) =>
+  const bar = admin ? BAR_ADMIN : barClient();
+  // Lo que no tiene botón propio (por ejemplo, el calendario de quien también viene al centro) ilumina el de su sección
+  const owner = ui.view === 'entreno' ? O.from : BAR_OWNER[ui.view] || (ui.view === 'services' && S.online ? 'profile' : ui.view);
+  const cur = owner === 'calendario' && !bar.some(b => b[0] === owner) ? 'hoy' : owner;
+  return `<nav class="bottom-nav" style="--n:${bar.length}" aria-label="Menú principal">${bar.map(([id, label, ic]) =>
     `<button class="bn" ${id === 'more' ? 'data-act="more"' : `data-act="nav" data-view="${id}"`} ${id === cur ? 'aria-current="page"' : ''}><span class="bn-ic">${icon(ic)}</span><span>${label}</span></button>`).join('')}</nav>`;
 }
 /** En el móvil, las pantallas que cuelgan de Perfil o de «Más» llevan un botón para volver. */
 function backLink() {
   if (!isMobile()) return '';
-  if (['bonos', 'news', 'personal'].includes(ui.view)) return `<button class="back" data-act="nav" data-view="profile">${icon('back')}Perfil</button>`;
-  if (['admin-monitors', 'admin-bonos', 'admin-cash', 'admin-news', 'admin-settings'].includes(ui.view)) return `<button class="back" data-act="more">${icon('back')}Más secciones</button>`;
+  if (['bonos', 'news', 'personal', 'ficha'].includes(ui.view) || (ui.view === 'services' && S.online)) return `<button class="back" data-act="nav" data-view="profile">${icon('back')}Perfil</button>`;
+  if (['admin-monitors', 'admin-bonos', 'admin-cash', 'admin-news', 'admin-settings', 'admin-online', 'admin-ejercicios', 'admin-plantillas'].includes(ui.view)) return `<button class="back" data-act="more">${icon('back')}Más secciones</button>`;
   return '';
 }
 /** Campanita de avisos dentro de la pantalla (en el móvil no hay cabecera). */
@@ -487,10 +508,14 @@ function bellInline() {
 
 function render() {
   // Repintar no debe mandar al usuario al principio de la página: se vuelve a enfocar lo que tenía enfocado.
-  const key = focusKey(document.activeElement);
+  const old = document.activeElement, key = focusKey(old), caret = key && old.selectionStart;
   paint();
   enhanceClickables($('#app'));
-  if (key && !$('#modal').open && !$('#ask').open) $('#app').querySelector(key)?.focus({ preventScroll: true });
+  if (key && !$('#modal').open && !$('#ask').open) {
+    const el = $('#app').querySelector(key);
+    el?.focus({ preventScroll: true });
+    if (caret != null) try { el.setSelectionRange(caret, caret); } catch { /* campo sin cursor */ }
+  }
   syncTyping();
 }
 
@@ -500,7 +525,7 @@ function paint() {
   if (!ui.ready) { $('#app').innerHTML = '<div class="loading"><img src="assets/logo.png" alt="">Cargando</div>'; return; }
   const u = me();
   const nav = u.role === 'admin' ? NAV_ADMIN : navClient();
-  const hidden = u.role === 'admin' ? ['admin-template'] : ['profile'];
+  const hidden = u.role === 'admin' ? ['admin-template', 'admin-ejercicios', 'admin-plantillas', 'admin-cliente', 'admin-entreno'] : ['profile', ...(S.online ? ['calendario', 'entreno', 'ficha'] : [])];
   if (!nav.some(([id]) => id === ui.view) && !hidden.includes(ui.view)) ui.view = nav[0][0];
   const n = unread();
   $('#app').innerHTML = `
@@ -513,13 +538,28 @@ function paint() {
           <button class="btn ghost sm" data-act="logout">Salir</button>
         </div>
       </div>
-      <nav class="tabs">${nav.map(([id, l]) => `<button class="tab" data-act="nav" data-view="${id}" ${id === ui.view || (id === 'admin-schedule' && ui.view === 'admin-template') ? 'aria-current="page"' : ''}>${esc(l)}</button>`).join('')}</nav>
+      <nav class="tabs">${nav.map(([id, l]) => `<button class="tab" data-act="nav" data-view="${id}" ${id === ui.view || (id === 'admin-schedule' && ui.view === 'admin-template') || (id === 'admin-online' && ADMIN_ONLINE.includes(ui.view)) || (id === 'hoy' && (ui.view === 'entreno' || (ui.view === 'calendario' && !onlyOnline()))) ? 'aria-current="page"' : ''}>${esc(l)}</button>`).join('')}</nav>
     </header>
-    <main>${backLink()}${VIEWS[ui.view]()}</main>
+    <main>${backLink()}${ui.offline && !ONLINE_VIEWS[ui.view] ? offlineCard() : VIEWS[ui.view]()}</main>
     ${bottomBar(u.role === 'admin')}`;
 }
 
+/* Las pantallas online piden sus datos al abrirse, no al arrancar la app (LOADERS: ver online.js y online-admin.js). */
+const LOADERS = { ...ONLINE_LOADERS, ...ONLINE_ADMIN_LOADERS };
+async function loadView() {
+  const view = ui.view, load = LOADERS[view];
+  ui.loadError = null;
+  if (!load || !me()) return;
+  try { await load(); } catch (e) { console.error(e); if (ui.view === view) ui.loadError = errMsg(e); }
+}
+/** Mientras llegan los datos, o si no han podido llegar. */
+const waiting = () => ui.loadError ? `<div class="card"><p>${esc(ui.loadError)}</p><button class="btn" data-act="reload-view">Reintentar</button></div>` : '<p class="muted" role="status">Cargando…</p>';
+
+/** Sin cobertura solo se guarda el entreno: lo demás no se enseña vacío, porque parecería que no hay plan ni reservas. */
+const offlineCard = () => `<h1>Sin conexión</h1><div class="card"><p>Esta parte necesita internet. Tu entreno sí puedes verlo y anotarlo.</p><button class="btn" data-act="nav" data-view="hoy">Ir a mi entreno</button></div>`;
+
 const VIEWS = {
+  ...ONLINE_VIEWS, ...ONLINE_ADMIN_VIEWS,
   /* ---------------- CLIENTE ---------------- */
   home() {
     const u = me(); const p = planOf(u);
@@ -548,7 +588,7 @@ const VIEWS = {
           <span class="grow"><b>${esc(x.title)}</b><br><span class="small muted">${x.time}${x.extra ? ' · ' + x.extra : ''}</span><br>${x.badge}</span></li>`; }).join('')}</ul>` : '<p class="muted" style="margin:.6rem 0 0">No tienes nada reservado.</p>'}
       </div>
     </div>
-    <div class="tiles">${tile('services', 'leaf', 'Pedir cita de masaje o presoterapia')}${tile('bonos', 'card', 'Mis bonos')}${p?.individual ? tile('personal', 'user', 'Entreno personal') : ''}</div>
+    <div class="tiles">${S.online ? tile('hoy', 'dumbbell', 'Mi entreno online') : ''}${tile('services', 'leaf', 'Pedir cita de masaje o presoterapia')}${tile('bonos', 'card', 'Mis bonos')}${p?.individual ? tile('personal', 'user', 'Entreno personal') : ''}</div>
     <div class="section"><div class="section-head"><h2>Noticias del centro</h2></div>${newsList(3)}</div>`;
   },
 
@@ -652,15 +692,17 @@ const VIEWS = {
     return `<div class="profile-head"><span class="avatar-xl" aria-hidden="true">${esc(initials(u.name))}</span><div><h1>${esc(u.name)}</h1>${p ? planChip(p) : '<span class="small muted">Sin plan</span>'}</div></div>
       ${ownFee(u)}
       <ul class="plist">
-        ${row('data-act="nav" data-view="bonos"', 'card', 'Mis bonos', `<span class="small muted">${active.length ? `${active.length} activo${active.length > 1 ? 's' : ''}` : 'Ninguno activo'}</span>`)}
-        ${p?.individual ? row('data-act="nav" data-view="personal"', 'user', 'Entreno personal') : ''}
+        ${S.online ? row('data-act="nav" data-view="ficha"', 'health', 'Mi ficha deportiva') : ''}
+        ${S.online && !onlyOnline() ? row('data-act="nav" data-view="services"', 'leaf', 'Pedir cita') : ''}
+        ${onlyOnline() ? '' : row('data-act="nav" data-view="bonos"', 'card', 'Mis bonos', `<span class="small muted">${active.length ? `${active.length} activo${active.length > 1 ? 's' : ''}` : 'Ninguno activo'}</span>`)}
+        ${p?.individual && !onlyOnline() ? row('data-act="nav" data-view="personal"', 'user', 'Entreno personal') : ''}
         ${row('data-act="nav" data-view="news"', 'news', 'Noticias del centro')}
         ${row('data-act="notifs"', 'bell', 'Avisos', n ? `<span class="count" aria-label="${n} sin leer">${n}</span>` : '')}
         ${row('data-act="account"', 'lock', 'Cambiar contraseña')}
         ${canInstall() ? row('data-act="install"', 'phone', 'Instalar la app en el móvil') : ''}
       </ul>
       <button class="btn danger block" data-act="logout">Cerrar sesión</button>
-      <p class="small muted center" style="margin-top:1rem">¿Dudas con tu plan o tus bonos? Pregunta en recepción.</p>`;
+      <p class="small muted center" style="margin-top:1rem">${onlyOnline() ? '¿Dudas con tu plan? Escribe a tu entrenadora en el comentario de un entreno.' : '¿Dudas con tu plan o tus bonos? Pregunta en recepción.'}</p>`;
   },
 
   /* ---------------- ADMINISTRACIÓN ---------------- */
@@ -791,12 +833,12 @@ const VIEWS = {
 
   'admin-cash'() {
     const sum = m => S.cash.filter(c => (c.method || '') === m).reduce((t, c) => t + num(c.amount), 0);
-    const card = sum('tarjeta'), cash = sum('efectivo'), other = sum(''), p = pendingTotals();
+    const card = sum('tarjeta'), cash = sum('efectivo'), bank = sum('transferencia'), other = sum(''), p = pendingTotals();
     const stat = (n, l) => `<div class="stat"><b>${money(n)}</b><span>${l}</span></div>`;
     return `<div class="section-head"><h1 style="margin:0">Caja</h1><button class="btn sm" data-act="cash-csv" ${S.cash.length ? '' : 'disabled'}>Descargar para Excel</button></div>
       <div class="weeknav"><button class="btn ghost sm" data-act="cash-month" data-d="-1" aria-label="Mes anterior">‹</button><b>${esc(fmtMonth(ui.cashMonth))}</b>
         <button class="btn ghost sm" data-act="cash-month" data-d="1" aria-label="Mes siguiente" ${ui.cashMonth >= monthOf(todayISO()) ? 'disabled' : ''}>›</button></div>
-      <div class="stats">${stat(card + cash + other, 'Cobrado en el mes')}${stat(card, 'Tarjeta')}${stat(cash, 'Efectivo')}${other ? stat(other, 'Sin indicar forma') : ''}</div>
+      <div class="stats">${stat(card + cash + bank + other, 'Cobrado en el mes')}${stat(card, 'Tarjeta')}${stat(cash, 'Efectivo')}${stat(bank, 'Transferencia/Bizum')}${other ? stat(other, 'Sin indicar forma') : ''}</div>
       <div class="card" style="margin-bottom:1.4rem"><div class="row spread"><h2 class="h3" style="margin:0">Pendiente de cobro hoy: ${money(p.total)}</h2>
         ${p.fees ? '<button class="btn ghost sm" data-act="who-owes">Ver quién debe</button>' : ''}</div>
         <p class="small muted" style="margin:.4rem 0 0">Cuotas ${money(p.fees)} · Bonos ${money(p.bonos)} · Citas ${money(p.appts)}</p></div>
@@ -819,6 +861,7 @@ const VIEWS = {
           ${field('Abre a las (h)', `<input name="openHour" type="number" min="0" max="23" required value="${st.openHour}">`)}
           ${field('Cierra a las (h)', `<input name="closeHour" type="number" min="1" max="24" required value="${st.closeHour}">`)}
           ${field('Antelación mínima para cancelar (h)', `<input name="cancelHours" type="number" min="0" max="72" required value="${st.cancelHours}">`)}
+          ${field('Entrenadora online por defecto', `<select name="defaultTrainer">${options(trainers(), st.defaultTrainer, { empty: 'Sin elegir' })}</select>`)}
         </div>
         <fieldset class="group"><legend>Días de apertura</legend><div class="row">${DAYS.map((d, i) => `<label class="check"><input type="checkbox" name="openDays" value="${i + 1}" ${st.openDays.includes(i + 1) ? 'checked' : ''}>${d}</label>`).join('')}</div></fieldset>
         <label class="check" style="margin-top:1rem"><input type="checkbox" name="onlinePayments" ${st.onlinePayments ? 'checked' : ''}> Activar pago online con tarjeta (Stripe)</label>
@@ -913,7 +956,7 @@ function ownFee(u) {
   return `<div class="card" style="margin-bottom:1rem"><h2 class="h3">Mi cuota</h2><ul class="list">
     ${debt.map(f => row(f, '<span class="badge warn">Pendiente</span>')).join('')}
     ${cur?.status === 'pagada' ? row(cur, `<span class="badge ok">Pagada · ${METHODS[cur.method] || ''}</span>`) : ''}</ul>
-    ${debt.length ? '<p class="small muted" style="margin:.6rem 0 0">Se paga en el centro, con tarjeta o en efectivo.</p>' : ''}</div>`;
+    ${debt.length ? `<p class="small muted" style="margin:.6rem 0 0">${onlyOnline() ? 'Se paga por transferencia o Bizum.' : 'Se paga en el centro, con tarjeta o en efectivo.'}</p>` : ''}</div>`;
 }
 /** Reúne cuota, bono o cita con la misma forma para la ventana de cobro. */
 function chargeItem(kind, id) {
@@ -1004,7 +1047,7 @@ function modalTemplate(id) {
     </form>`);
 }
 
-const PAY_OPTS = [['tarjeta', 'Tarjeta'], ['efectivo', 'Efectivo'], ['no', 'No cobrado']];
+const PAY_OPTS = [['tarjeta', 'Tarjeta'], ['efectivo', 'Efectivo'], ['transferencia', 'Transferencia/Bizum'], ['no', 'No cobrado']];
 const payArgs = fd => { const m = fd.get('method'); return { p_paid: m in METHODS, p_method: m in METHODS ? m : null }; };
 
 /** Cobrar (o corregir el cobro de) una cuota, un bono o una cita. «back» dice a qué ficha volver al terminar. */
@@ -1012,14 +1055,14 @@ function modalCharge(kind, id, back = '') {
   const x = chargeItem(kind, id);
   if (!x) return;
   const others = kind === 'cuota' && !back ? pendingFees(x.userId).filter(f => f.id !== id) : [];
-  const btn = m => `<button type="button" class="btn ${x.method === m ? 'gold' : ''}" data-act="charge-ok" data-v="${m}" ${x.method === m ? 'aria-pressed="true"' : ''}>${icon(m === 'tarjeta' ? 'card' : 'cash')}${METHODS[m]}</button>`;
+  const btn = m => `<button type="button" class="btn ${x.method === m ? 'gold' : ''}" data-act="charge-ok" data-v="${m}" ${x.method === m ? 'aria-pressed="true"' : ''}>${icon({ tarjeta: 'card', efectivo: 'cash', transferencia: 'bank' }[m])}${METHODS[m]}</button>`;
   openModal(`${modalHead(x.paid ? 'Cambiar pago' : 'Cobrar')}
     <p><b>${esc(userName(x.userId))}</b><br>${esc(x.label)}</p>
-    ${x.paid ? `<p class="small muted">Cobrado${x.method ? ` con ${x.method === 'efectivo' ? 'dinero en efectivo' : 'tarjeta'}` : ', sin indicar la forma de pago'}${x.paidAt ? ` · ${fmtStamp(x.paidAt)}` : ''}</p>` : ''}
+    ${x.paid ? `<p class="small muted">Cobrado${x.method ? ` con ${{ tarjeta: 'tarjeta', efectivo: 'dinero en efectivo', transferencia: 'transferencia o Bizum' }[x.method]}` : ', sin indicar la forma de pago'}${x.paidAt ? ` · ${fmtStamp(x.paidAt)}` : ''}</p>` : ''}
     <form data-form="charge" data-kind="${kind}" data-id="${id}" data-back="${back}">
       ${field('Importe (€)', `<input name="amount" type="number" min="0" step="0.01" inputmode="decimal" required value="${x.amount}">`)}
       <p class="small muted" style="margin:0 0 .4rem">${x.paid ? '¿Cómo ha pagado? Al elegir se guarda el cambio; la fecha del cobro no se mueve.' : '¿Cómo paga? Al elegir queda cobrado.'}</p>
-      <div class="paychoice">${btn('tarjeta')}${btn('efectivo')}</div>
+      <div class="paychoice">${btn('tarjeta')}${btn('efectivo')}${btn('transferencia')}</div>
       ${x.paid ? '<div class="actions"><button type="button" class="btn danger" data-act="charge-undo">Deshacer cobro</button></div>'
         : kind === 'cuota' ? '<div class="actions"><button type="button" class="btn ghost" data-act="fee-amount">Guardar importe sin cobrar</button></div>' : ''}
     </form>
@@ -1076,6 +1119,8 @@ function modalUser(id) {
     </form>
     ${id && (u.role === 'cliente' || pendingFees(id).length) ? `<h3 style="margin-top:1.25rem">Cuota mensual</h3>
       <div class="row spread">${feeBadge(u)}<button class="btn ghost sm" data-act="fees" data-id="${id}">Ver y cobrar cuotas</button></div>` : ''}
+    ${id && u.role === 'cliente' ? `<h3 style="margin-top:1.25rem">Entrenamiento online</h3>
+      <p class="small muted">Para que entrene a distancia con un plan en la app.</p><button class="btn ghost sm" data-act="on-sheet" data-id="${id}">Abrir su ficha online</button>` : ''}
     ${id ? `<h3 style="margin-top:1.25rem">Bonos</h3>
       <ul class="list">${bonos.map(b => `<li><span class="grow">${esc(b.name)}<br><span class="small muted">Quedan ${b.remaining}/${b.total}${b.expiresAt ? ` · caduca ${fmtDate(b.expiresAt)}` : ''}</span></span>
         ${payBadge(b)}<button class="btn ${b.paid ? 'ghost ' : ''}sm" data-act="charge" data-kind="bono" data-id="${b.id}" data-back="user">${b.paid ? 'Cambiar pago' : 'Cobrar'}</button>
@@ -1207,7 +1252,7 @@ function modalNotifs() {
 function modalMore() {
   const tile = (view, ic, label) => `<button class="tile" data-act="nav" data-view="${view}"><span class="tile-ic">${icon(ic)}</span><span>${label}</span></button>`;
   openModal(`${modalHead('Más secciones')}
-    <div class="tiles" style="margin-top:0">${tile('admin-cash', 'cash', 'Caja')}${tile('admin-monitors', 'coach', 'Monitores')}${tile('admin-bonos', 'card', 'Bonos')}${tile('admin-news', 'news', 'Noticias')}${tile('admin-settings', 'gear', 'Ajustes')}</div>
+    <div class="tiles" style="margin-top:0">${tile('admin-online', 'dumbbell', 'Online')}${tile('admin-cash', 'cash', 'Caja')}${tile('admin-monitors', 'coach', 'Monitores')}${tile('admin-bonos', 'card', 'Bonos')}${tile('admin-news', 'news', 'Noticias')}${tile('admin-settings', 'gear', 'Ajustes')}</div>
     <ul class="plist" style="margin:1rem 0 0">
       <li><button class="prow" data-act="account"><span class="tile-ic">${icon('user')}</span><span class="grow">Mi cuenta</span><span class="small muted">Contraseña</span>${icon('chevron')}</button></li>
       <li><button class="prow" data-act="logout"><span class="tile-ic">${icon('logout')}</span><span class="grow">Cerrar sesión</span></button></li>
@@ -1242,11 +1287,17 @@ async function chargeDone(f, work, msg) {
 }
 
 const ACTIONS = {
-  logout: async () => { closeModal(); await sb.auth.signOut(); },
+  ...ONLINE_ACTIONS, ...ONLINE_ADMIN_ACTIONS,
+  logout: async () => { if (!await leaveEditor() || !await leaveQueue()) return; closeModal(); await sb.auth.signOut(); },
   more: () => modalMore(),
   'book-day': d => { ui.bookDay = d.d; render(); },
   'auth-view': d => { ui.auth = d.v; render(); },
-  nav: d => { ui.view = d.view; closeModal(); render(); window.scrollTo(0, 0); },
+  nav: async d => {
+    if (!await leaveEditor()) return;
+    ui.view = d.view; closeModal(); ui.loadError = null; render(); window.scrollTo(0, 0);
+    if (LOADERS[ui.view]) { await loadView(); render(); }
+  },
+  'reload-view': () => act(async () => {}),
   week: d => { ui.week = addDays(ui.week, num(d.d)); act(async () => {}); },
   'week-today': () => { ui.week = mondayOf(todayISO()); act(async () => {}); },
   'close-modal': () => closeModal(),
@@ -1400,6 +1451,7 @@ const ACTIONS = {
  * EVENTOS: formularios
  * ========================================================================= */
 const FORMS = {
+  ...ONLINE_FORMS, ...ONLINE_ADMIN_FORMS,
   async login(fd) {
     const { error } = await sb.auth.signInWithPassword({ email: fd.get('email').trim(), password: fd.get('password') });
     if (error) throw error;
@@ -1475,8 +1527,9 @@ const FORMS = {
       }
       await rpc('admin_set_user', {
         p_user: id, p_name: fd.get('name').trim(), p_phone: fd.get('phone').trim(), p_role: fd.get('role'), p_plan: fd.get('planId') || null,
-        p_active: fd.get('active') === 'on', p_notes: fd.get('notes'), p_fixed: fixed,
+        p_active: fd.get('active') === 'on', p_notes: '', p_fixed: fixed,
       });
+      await rpc('admin_set_notes', { p_user: id, p_notes: fd.get('notes') });
     }, f.dataset.id ? 'Usuario guardado' : 'Usuario dado de alta').then(() => byId(S.users, id) && modalUser(id));
   },
   'sell-bono'(fd, f) {
@@ -1499,7 +1552,7 @@ const FORMS = {
     closeModal();
     return act(async () => must(f.dataset.id ? await sb.from('news').update(row).eq('id', f.dataset.id) : await sb.from('news').insert({ ...row, date: todayISO() })), 'Noticia publicada');
   },
-  charge() { toast('Elige Tarjeta o Efectivo'); },   // al pulsar Intro en el importe
+  charge() { toast('Elige cómo ha pagado'); },   // al pulsar Intro en el importe
   plan(fd, f) {
     const w = fd.get('weekly');
     const row = { name: fd.get('name').trim(), weekly: w === '' ? null : num(w), individual: fd.get('individual') === 'on', color: fd.get('color') };
@@ -1527,7 +1580,7 @@ const FORMS = {
     if (close <= open) return toast('La hora de cierre debe ser posterior a la de apertura.', 'error');
     return act(async () => must(await sb.from('settings').update({
       center_name: fd.get('centerName').trim(), open_hour: open, close_hour: close, cancel_hours: num(fd.get('cancelHours')),
-      open_days: fd.getAll('openDays').map(Number), online_payments: fd.get('onlinePayments') === 'on',
+      open_days: fd.getAll('openDays').map(Number), online_payments: fd.get('onlinePayments') === 'on', default_trainer: fd.get('defaultTrainer') || null,
     }).eq('id', 1)), 'Ajustes guardados');
   },
   appt(fd, f) {
@@ -1582,6 +1635,7 @@ document.addEventListener('keydown', e => {
 $('#modal').addEventListener('close', () => {
   const el = modalOpener && $('#app').querySelector(modalOpener);
   modalOpener = null;
+  $('#modal').querySelectorAll('iframe').forEach(f => f.remove());   // si no, el vídeo seguiría sonando
   if (el) el.focus({ preventScroll: true });
 });
 document.addEventListener('submit', async e => {
@@ -1606,7 +1660,9 @@ document.addEventListener('input', e => {
 });
 // Al volver a la pestaña, recargar (otra persona ha podido reservar mientras tanto)
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && authUser && ui.ready && !$('#modal').open) act(async () => {});
+  if (document.visibilityState !== 'visible' || !authUser || !ui.ready) return;
+  if (S.online) return comeBack();   // sin bloquear la pantalla ni avisar si no hay cobertura: puede estar a mitad de un entreno
+  if (!$('#modal').open) act(async () => {});
 });
 
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; if (ui.ready) render(); });
@@ -1622,6 +1678,7 @@ async function enterApp(user) {
     if (!prof?.active) { ui.noAccess = true; render(); return; }
     await go();
     ui.ready = true; render();
+    startOnline();
     const params = new URLSearchParams(location.search);
     if (params.get('pago')) {
       toast(params.get('pago') === 'ok' ? 'Pago recibido. Puede tardar unos segundos en aparecer como pagado.' : 'Pago cancelado: no se ha cobrado nada.', params.get('pago') === 'ok' ? '' : 'error');
@@ -1630,6 +1687,7 @@ async function enterApp(user) {
     }
   } catch (e) {
     console.error(e);
+    if (isNet(e) && openSaved()) return;   // cliente online sin cobertura: sigue con lo guardado en el móvil
     $('#app').innerHTML = `<main class="login"><div class="card"><h2>No se ha podido cargar</h2><p>${esc(errMsg(e))}</p><div class="actions"><button class="btn" onclick="location.reload()">Reintentar</button></div></div></main>`;
   }
 }
@@ -1638,10 +1696,13 @@ async function boot() {
   sb.auth.onAuthStateChange((event, session) => {
     if (event === 'PASSWORD_RECOVERY') setTimeout(() => { modalAccount(); toast('Escribe tu nueva contraseña'); }, 300);
     if (event === 'SIGNED_IN' && session?.user && session.user.id !== authUser?.id) setTimeout(() => enterApp(session.user), 0);
-    if (event === 'SIGNED_OUT') { authUser = null; ui.ready = false; ui.view = null; closeModal(); render(); }
+    if (event === 'SIGNED_OUT') { forgetSaved(); authUser = null; ui.ready = false; ui.view = null; S.online = null; closeModal(); render(); }
   });
-  const { data } = await sb.auth.getSession();
+  // Sin cobertura, la sesión caducada no se puede renovar: el cliente online entra con la copia de su móvil.
+  if (!navigator.onLine && openSaved()) return;
+  const { data, error } = await sb.auth.getSession();
   if (data.session?.user) return enterApp(data.session.user);
+  if (error && netAuth(error) && openSaved()) return;
   try { ui.hasAdmin = (await sb.rpc('has_admin')).data !== false; } catch { ui.hasAdmin = true; }
   render();
 }
